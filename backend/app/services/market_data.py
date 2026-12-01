@@ -65,12 +65,13 @@ def set_price_event(snapshot: dict | None, fresh: bool = True):
     try:
         from app import socketio as _socketio
 
-        _sio = _socketio
-        _sio.emit(
-            "price_update",
-            _json_safe(snapshot) if snapshot is not None else None,
-            namespace="/",
-        )
+        # Only emit if Socket.IO server is initialized (has a server reference)
+        if _socketio is not None and getattr(_socketio, "server", None) is not None:
+            _socketio.emit(
+                "price_update",
+                _json_safe(snapshot) if snapshot is not None else None,
+                namespace="/",
+            )
     except Exception:
         log.exception("price event broadcast failed")
 
