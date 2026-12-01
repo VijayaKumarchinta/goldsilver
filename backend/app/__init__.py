@@ -88,6 +88,10 @@ def create_app(start_sched: bool = True):
         except Exception:
             logging.exception("Failed to send initial price on connect")
 
+    # Run database migrations before starting scheduler
+    from app.extensions import run_migrations
+    run_migrations()
+
     if start_sched:
         start_scheduler()
 
