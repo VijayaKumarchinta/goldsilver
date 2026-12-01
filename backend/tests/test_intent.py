@@ -192,13 +192,19 @@ def test_purity_rows_accepts_integer_inputs():
 
 def test_next_update_is_never_a_time_that_already_passed():
     ist = ZoneInfo("Asia/Kolkata")
-    # 10:07 must advertise 10:10, not the 10:05 slot that has already run.
+    # 10:07 must advertise 10:10, not the slot boundary that already passed.
     assert _next_ist_load(datetime(2026, 11, 25, 10, 7, 30, tzinfo=ist)).endswith(
         "10:10 AM IST"
     )
     # A :58 reading must roll over the hour instead of repeating 10:55.
     assert _next_ist_load(datetime(2026, 11, 25, 10, 58, tzinfo=ist)).endswith(
         "11:00 AM IST"
+    )
+    assert _next_ist_load(datetime(2026, 12, 1, 15, 13, 30, tzinfo=ist)).endswith(
+        "03:20 PM IST"
+    )
+    assert _next_ist_load(datetime(2026, 12, 1, 15, 20, tzinfo=ist)).endswith(
+        "03:30 PM IST"
     )
 
 
