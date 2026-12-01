@@ -33,11 +33,12 @@ def ensure_telegram_destination() -> int | None:
             (Config.TELEGRAM_CHAT_ID,),
         )
         destination_id = cur.fetchone()[0]
-        # Keep only the chat configured right now. Otherwise an old
-        # TELEGRAM_CHAT_ID stays enabled and every delivery to it fails with
-        # "chat not found". Deleting it also cascades its stale jobs.
+        # Disable, do not delete, any other Telegram destination: an old
+        # TELEGRAM_CHAT_ID must stop receiving deliveries (its jobs would fail
+        # with "chat not found"), but its delivery history stays readable in
+        # /api/logs. Re-enable a row to restore multi-chat delivery.
         cur.execute(
-            "DELETE FROM destinations "
+            "UPDATE destinations SET enabled = FALSE "
             "WHERE channel = 'telegram' AND identifier <> %s",
             (Config.TELEGRAM_CHAT_ID,),
         )

@@ -110,8 +110,8 @@ function buildOption() {
       extraCssText: 'box-shadow: 0 4px 12px rgba(0,0,0,0.08); border-radius: 8px;',
       formatter: (params) => {
         if (!params || !params.length) return ''
-        const goldParam = params.find((item) => item.seriesName === 'Gold futures (Rs / 10 g)')
-        const silverParam = params.find((item) => item.seriesName === 'Silver futures (Rs / g)')
+        const goldParam = params.find((item) => item.seriesName === 'Gold (Rs / 10 g)')
+        const silverParam = params.find((item) => item.seriesName === 'Silver (Rs / g)')
         const point = params[0].value
         const stamp = Array.isArray(point) ? point[0] : (params[0].axisValue ?? params[0].name ?? '')
         const t = formatDateTime(stamp)
@@ -123,8 +123,8 @@ function buildOption() {
         const silverVal = seriesValue(silverParam)
         return `<div style="font-size:12px;padding:4px 2px">
           <div style="font-weight:700;margin-bottom:6px">${t} IST</div>
-          <div style="color:${goldLabel}">Gold futures * Rs${goldVal.toLocaleString('en-IN')} / 10 g</div>
-          <div style="color:${silverLabel}">Silver futures * Rs${silverVal.toLocaleString('en-IN')} / g</div>
+          <div style="color:${goldLabel}">Gold * Rs${goldVal.toLocaleString('en-IN')} / 10 g</div>
+          <div style="color:${silverLabel}">Silver * Rs${silverVal.toLocaleString('en-IN')} / g</div>
         </div>`
       },
     },
@@ -183,7 +183,7 @@ function buildOption() {
     ],
     series: [
       {
-        name: 'Gold futures (Rs / 10 g)',
+        name: 'Gold (Rs / 10 g)',
         type: 'line',
         smooth: 0.35,
         symbol: 'circle',
@@ -209,7 +209,7 @@ function buildOption() {
         yAxisIndex: 0,
       },
       {
-        name: 'Silver futures (Rs / g)',
+        name: 'Silver (Rs / g)',
         type: 'line',
         smooth: 0.35,
         symbol: 'circle',

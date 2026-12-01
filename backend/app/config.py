@@ -1,5 +1,4 @@
 import os
-from decimal import Decimal
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -15,10 +14,23 @@ class Config:
     # How long a live quote may be missing before the dashboard flags the feed.
     FEED_STALE_SECONDS = int(os.getenv("FEED_STALE_SECONDS", "300"))
 
-    # Legacy FreeAPI / validation bounds restored so the existing unit test suite
-    # can still exercise the old validation paths against a known configuration.
-    MIN_USD_INR = float(os.getenv("MIN_USD_INR", "70"))
-    MAX_USD_INR = float(os.getenv("MAX_USD_INR", "100"))
-    MAX_PRICE_STALENESS_SECONDS = int(os.getenv("MAX_PRICE_STALENESS_SECONDS", "300"))
-    MAX_SINGLE_TICK_JUMP_PCT = float(os.getenv("MAX_SINGLE_TICK_JUMP_PCT", "15"))
-    FREEAPI_BASE = os.getenv("FREEAPI_BASE")
+    # A USD/INR reading outside this band is a broken payload, not a market
+    # move, so the live quote is rejected instead of stored.
+    MIN_USD_INR = float(os.getenv("MIN_USD_INR", "50"))
+    MAX_USD_INR = float(os.getenv("MAX_USD_INR", "150"))
+
+    # Telegram delivery cadence. The scheduler cron, the notification slot
+    # identity, the due check and the message's "Next update" all read this one
+    # value, so changing the interval here cannot leave them disagreeing.
+    UPDATE_INTERVAL_MINUTES = 10
+
+    @classmethod
+    def validate(cls):
+        """Fail at startup with a named variable instead of inside a request."""
+        missing = [
+            name for name in ("DATABASE_URL",) if not getattr(cls, name, None)
+        ]
+        if missing:
+            raise RuntimeError(
+                "Missing required environment variables: " + ", ".join(missing)
+            )

@@ -1,7 +1,14 @@
+import logging
 from decimal import Decimal
 from psycopg2.extras import RealDictCursor
 from app.extensions import get_db
 from app.services.market_data import _FAMILY_SQL, source_family
+
+log = logging.getLogger(__name__)
+
+# A reading this far from the range's own median is a unit bug in the stored
+# row, not a price move (one such row otherwise flattens the whole axis).
+OUTLIER_FACTOR = Decimal("5")
 
 # Five-minute snapshots produce 288 points a day. Keep the payload bounded
 # while still covering the whole selected range.
@@ -17,6 +24,38 @@ def _downsample(items: list[dict], max_points: int) -> list[dict]:
         {int(index * step) for index in range(max_points - 1)} | {len(items) - 1}
     )
     return [items[index] for index in indexes]
+
+
+def _drop_price_outliers(items: list[dict], symbol: str) -> list[dict]:
+    """Blank a metal's value when it is implausible for this range.
+
+    The band is relative to the range's median, so a consistently scaled series
+    is never filtered: only a point that disagrees with all its neighbours is.
+    """
+    values = sorted(item[symbol] for item in items if item[symbol] is not None)
+    if len(values) < 3:
+        return items
+    median = values[len(values) // 2]
+    if median <= 0:
+        return items
+    low, high = median / OUTLIER_FACTOR, median * OUTLIER_FACTOR
+    dropped = 0
+    cleaned = []
+    for item in items:
+        value = item[symbol]
+        if value is not None and not (low <= value <= high):
+            dropped += 1
+            item = {**item, symbol: None}
+        cleaned.append(item)
+    if dropped:
+        log.warning(
+            "Chart %s: dropped %s implausible reading(s) outside %s-%s",
+            symbol,
+            dropped,
+            low.quantize(Decimal("0.01")),
+            high.quantize(Decimal("0.01")),
+        )
+    return cleaned
 
 
 def get_chart_history(range_val: str = "7D") -> dict:
@@ -81,6 +120,8 @@ def get_chart_history(range_val: str = "7D") -> dict:
 
         # Chronological order, then bounded evenly across the range.
         sorted_items = sorted(by_time.values(), key=lambda x: x["time"])
+        for symbol in ("XAU", "XAG"):
+            sorted_items = _drop_price_outliers(sorted_items, symbol)
         sorted_items = _downsample(
             sorted_items, MAX_POINTS.get(range_val, MAX_POINTS["7D"])
         )
@@ -91,13 +132,16 @@ def get_chart_history(range_val: str = "7D") -> dict:
 
         for item in sorted_items:
             labels.append(item["time"])
+            # Flask serialises Decimal as a JSON *string*. The dashboard feeds
+            # these series straight into a numeric axis, so convert at the API
+            # boundary; a string series renders against a fallback range.
             gold_series.append(
-                (item["XAU"] * 10).quantize(Decimal("0.01"))
+                float((item["XAU"] * 10).quantize(Decimal("0.01")))
                 if item["XAU"] is not None
                 else None
             )
             silver_series.append(
-                item["XAG"].quantize(Decimal("0.01"))
+                float(item["XAG"].quantize(Decimal("0.01")))
                 if item["XAG"] is not None
                 else None
             )

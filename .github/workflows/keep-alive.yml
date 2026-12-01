@@ -29,3 +29,4 @@ jobs:
             sleep 20
           done
           echo "::warning::Render service did not return 200 after retries"
+          exit 1

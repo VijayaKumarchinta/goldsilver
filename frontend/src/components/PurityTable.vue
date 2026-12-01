@@ -29,6 +29,7 @@ const rows = computed(() => props.purity)
             <th scope="row">{{ row.label }}</th>
             <td>{{ money(parseFloat(row.per_gram), 2) }}</td>
             <td>{{ money(parseFloat(row.per_lot), 0) }} {{ row.unit }}</td>
+            <td class="hint">per 10 g</td>
           </tr>
         </tbody>
       </table>

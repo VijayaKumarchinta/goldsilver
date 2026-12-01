@@ -2,9 +2,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from flask import Blueprint, jsonify
 from app.repositories.history import get_chart_history
 from app.services.market_data import (
-    _market_open_now,
+    current_snapshot,
     feed_health,
-    get_latest_snapshot,
     get_open_close_delta,
 )
 from app.services.rates import purity_rows, state_rows
@@ -15,7 +14,7 @@ prices_bp = Blueprint("prices", __name__)
 @prices_bp.route("/latest", methods=["GET"])
 def latest():
     """Current price snapshot. Matches HTML preview `D` object structure."""
-    snap = get_latest_snapshot()
+    snap = current_snapshot()
     gold = snap["metals"]["XAU"]
     silver = snap["metals"]["XAG"]
     if not gold or not silver:
@@ -111,7 +110,7 @@ def delta(metal):
 @prices_bp.route("/purity/", methods=["GET"])
 def purity():
     """Gold by purity: 24K, 22K, 18K, and Silver 999."""
-    snap = get_latest_snapshot()
+    snap = current_snapshot()
     gold = snap["metals"]["XAU"]
     silver = snap["metals"]["XAG"]
     gold_10g = Decimal(str(gold["inr_per_gram"])) * 10
@@ -136,7 +135,7 @@ def purity():
 @prices_bp.route("/states/", methods=["GET"])
 def states():
     """Rates by state with local premiums."""
-    snap = get_latest_snapshot()
+    snap = current_snapshot()
     gold = snap["metals"]["XAU"]
     silver = snap["metals"]["XAG"]
     gold_10g = Decimal(str(gold["inr_per_gram"])) * 10

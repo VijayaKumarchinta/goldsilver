@@ -1,6 +1,6 @@
 import logging
 from pathlib import Path
-from flask import Flask, Response, abort, send_from_directory
+from flask import Flask, abort, send_from_directory
 from flask_cors import CORS
 from flask_socketio import SocketIO
 from app.config import Config
@@ -9,7 +9,7 @@ from app.api.health import health_bp
 from app.api.logs import logs_bp
 from app.repositories.destinations import ensure_telegram_destination
 from app.scheduler.manager import start_scheduler
-from app.services.market_data import _json_safe, get_latest_snapshot
+from app.services.market_data import _json_safe, current_snapshot
 
 logging.basicConfig(
     level=logging.INFO,
@@ -23,6 +23,7 @@ socketio = SocketIO()
 
 
 def create_app(start_sched: bool = True):
+    Config.validate()
     app = Flask(__name__)
     app.config.from_object(Config)
     CORS(app)
@@ -68,16 +69,6 @@ def create_app(start_sched: bool = True):
                     {"Content-Type": "text/html; charset=utf-8"},
                 )
 
-        @app.route("/_debug/dist")
-        def debug_dist():
-            return Response(
-                f"dist={dist}\n"
-                f"is_dir={dist.is_dir()}\n"
-                f"index_html={dist / 'index.html'}\n"
-                f"index_exists={ (dist / 'index.html').is_file() }\n",
-                mimetype="text/plain",
-            )
-
     ensure_telegram_destination()
 
     def _initial_price(snap):
@@ -90,7 +81,7 @@ def create_app(start_sched: bool = True):
     def on_connect(auth=None):
         """Flask-SocketIO calls the connect handler with the client auth payload."""
         try:
-            snap = get_latest_snapshot()
+            snap = current_snapshot()
             _initial_price(snap)
         except Exception:
             logging.exception("Failed to send initial price on connect")

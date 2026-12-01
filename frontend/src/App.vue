@@ -50,7 +50,12 @@ const latestSavedQuote = computed(() => chartRows.value[chartRows.value.length -
 const liveData = computed(() => prices.value?.metals ?? null)
 const gold = computed(() => liveData.value?.XAU ?? null)
 const silver = computed(() => liveData.value?.XAG ?? null)
-const feedLive = computed(() => Boolean(gold.value?.live && silver.value?.live))
+const feedStale = computed(() => Boolean(prices.value?.feed?.stale))
+// 'Live' means a real quote AND the global spot market is currently open.
+// Outside market hours a cached or saved quote must not be shown as live.
+const feedLive = computed(() => Boolean(
+  gold.value?.live && silver.value?.live && !feedStale.value && prices.value?.market_open
+))
 
 const feedStatus = computed(() => {
   if (!prices.value) return loading.value ? 'Connecting to price feed' : 'Price feed unavailable'
@@ -94,10 +99,10 @@ watch(
 
 const marketStatusText = computed(() => {
   if (!prices.value) return loading.value ? 'Checking market hours' : 'Market hours unavailable'
-  return marketOpen.value ? 'MCX market open' : 'MCX market closed'
+  return marketOpen.value ? 'Market open' : 'Market closed'
 })
 
-const providerName = computed(() => liveData.value?.XAU?.source || 'MCX futures')
+const providerName = computed(() => liveData.value?.XAU?.source || 'Gold and silver feed')
 
 const usdInr = computed(() => {
   const rate = Number(prices.value?.fx?.USD_INR)
@@ -107,7 +112,8 @@ const usdInr = computed(() => {
 const telegramStatus = computed(() => {
   const status = logsData.value?.last_periodic_status
   if (status === 'failed') return 'Last attempt failed'
-  if (status === 'pending' || status === 'sending') return 'Retrying delivery'
+  if (status === 'sending') return 'Sending now'
+  if (status === 'pending') return 'Retrying delivery'
   if (logsData.value?.last_periodic_sent_at) return 'Delivered'
   return 'No update sent yet'
 })
@@ -182,9 +188,9 @@ function onRangeChange(range) {
     <main id="main" class="main dashboard-main" tabindex="-1" :aria-busy="!prices && loading ? 'true' : undefined">
       <section class="dashboard-intro">
         <div>
-          <p class="dashboard-eyebrow">LIVE MCX PRICES</p>
+          <p class="dashboard-eyebrow">LIVE GOLD &amp; SILVER PRICES</p>
           <h1>Gold and silver prices in India</h1>
-          <p class="dashboard-lede">Front-month MCX futures in rupees, with COMEX spot and USD/INR for reference. All times are IST.</p>
+          <p class="dashboard-lede">Live spot gold and silver in rupees, with COMEX reference and USD/INR. All times are IST.</p>
         </div>
         <div class="feed-summary" :class="{ 'feed-summary-stale': !feedLive }">
           <span class="feed-light" aria-hidden="true"></span>
@@ -224,15 +230,15 @@ function onRangeChange(range) {
         </div>
       </section>
 
-      <section class="quote-grid" aria-label="Current MCX prices">
+      <section class="quote-grid" aria-label="Current gold and silver prices">
         <article class="quote-card gold-quote">
           <div class="quote-heading">
             <div>
-              <span class="quote-symbol">MCX FRONT MONTH</span>
+              <span class="quote-symbol">SPOT</span>
               <h2>Gold * Rs per 10 g</h2>
             </div>
-            <span class="quote-state" :class="{ stale: !gold?.live }">
-              {{ gold?.live ? 'Live' : 'Saved' }}
+            <span class="quote-state" :class="{ stale: !gold?.live || feedStale }">
+              {{ gold?.live && !feedStale ? 'Live' : 'Saved' }}
             </span>
           </div>
           <p class="quote-value">
@@ -252,11 +258,11 @@ function onRangeChange(range) {
         <article class="quote-card silver-quote">
           <div class="quote-heading">
             <div>
-              <span class="quote-symbol">MCX FRONT MONTH</span>
+              <span class="quote-symbol">SPOT</span>
               <h2>Silver * Rs per 10 g</h2>
             </div>
-            <span class="quote-state" :class="{ stale: !silver?.live }">
-              {{ silver?.live ? 'Live' : 'Saved' }}
+            <span class="quote-state" :class="{ stale: !silver?.live || feedStale }">
+              {{ silver?.live && !feedStale ? 'Live' : 'Saved' }}
             </span>
           </div>
           <p class="quote-value">
@@ -294,7 +300,7 @@ function onRangeChange(range) {
           <div
             class="chart-area"
             role="img"
-            :aria-label="`Saved ${chartRange} history: gold futures in rupees per 10 grams, silver futures in rupees per gram`"
+            :aria-label="`Saved ${chartRange} history: gold in rupees per 10 grams, silver in rupees per gram`"
             :aria-describedby="chartRows.length ? undefined : 'history-empty'"
           >
             <PriceChart
@@ -337,9 +343,9 @@ function onRangeChange(range) {
 
         <PurityTable :purity="purity?.purity || []" />
         <p class="pricing-note">
-          MCX futures prices exclude GST, making charges and local premiums.
+          Spot prices exclude GST, making charges and local premiums.
           Live prices stream over WebSocket; the chart draws the full history the
-          backend stores, and Telegram posts once every 30 minutes when the feed is live.
+          backend stores, and Telegram posts once every 10 minutes when the feed is live.
         </p>
         </div>
 
@@ -364,7 +370,7 @@ function onRangeChange(range) {
               </div>
               <div>
                 <dt>Sends every</dt>
-                <dd>{{ logsData?.interval_minutes || 30 }} minutes</dd>
+                <dd>{{ logsData?.interval_minutes || 10 }} minutes</dd>
               </div>
             </dl>
             <p class="delivery-note">Sends only when due. Missed intervals are not replayed.</p>

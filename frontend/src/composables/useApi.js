@@ -27,6 +27,12 @@ function normalizeQuote(quote) {
   }
 }
 
+// The newest reading wins when both transports carry a snapshot.
+function snapshotTime(snapshot) {
+  const time = Date.parse(snapshot?.captured_at ?? '')
+  return Number.isFinite(time) ? time : 0
+}
+
 function normalizeSnapshot(data) {
   if (!data || typeof data !== 'object') return null
   const metals = data.metals && typeof data.metals === 'object'
@@ -73,7 +79,6 @@ export function useApi() {
       if (!normalized) return
       prices.value = { ...normalized, feed: normalized.feed ?? prices.value?.feed ?? null }
       marketOpen.value = Boolean(normalized.market_open)
-      error.value = null
     },
     { immediate: true },
   )
@@ -120,12 +125,20 @@ export function useApi() {
       loadPurity(),
     ])
 
-    // Do not overwrite a newer socket snapshot with the REST response.
-    if (latestResult.status === 'fulfilled' && !latest.value) {
+    // The REST snapshot and the socket broadcast are two views of the same
+    // snapshot. Keep the newer prices, but always take the feed-health block:
+    // the socket one may be missing it if the client connected before the
+    // poller's first broadcast.
+    if (latestResult.status === 'fulfilled') {
       const snapshot = normalizeSnapshot(latestResult.value)
       if (snapshot) {
-        prices.value = snapshot
-        marketOpen.value = Boolean(snapshot.market_open)
+        const socketSnapshot = latest.value ? normalizeSnapshot(latest.value) : null
+        const socketIsNewer = socketSnapshot
+          && snapshotTime(socketSnapshot) > snapshotTime(snapshot)
+        prices.value = socketIsNewer
+          ? { ...socketSnapshot, feed: snapshot.feed ?? socketSnapshot.feed }
+          : snapshot
+        marketOpen.value = Boolean(prices.value.market_open)
       }
     }
     if (chartResult.status === 'fulfilled') chart.value = chartResult.value
@@ -156,22 +169,14 @@ export function useApi() {
     }
   }
 
-  // The socket snapshot has no feed-health block, so the stale banner would
-  // otherwise only refresh on mount/reconnect. Poll the REST endpoint that
-  // exposes it on the same 5-minute tick.
-
-  // When the page comes back after a reload, the banner must not outlive a
-  // successful reload. readReload() re-checks every source the first time
-  // loadAll() runs (mount, reconnect) and resets `error` on success.
-  async function readReload() {
-    const [latestResult] = await Promise.allSettled([getJson('/prices/latest', 'Reload price feed')])
-    if (latestResult.status === 'fulfilled') {
-      const snapshot = normalizeSnapshot(latestResult.value)
-      if (snapshot) {
-        prices.value = snapshot
-        marketOpen.value = Boolean(snapshot.market_open)
-        error.value = null
-      }
+  // Delivery status changes server-side every interval, so refresh the panel
+  // without touching the page-wide error state: a transient log failure must
+  // not replace a dashboard that is otherwise rendering fine.
+  async function refreshLogs() {
+    try {
+      logsData.value = await getJson('/logs', 'Delivery log refresh')
+    } catch {
+      // Keep the last good panel; the next tick retries.
     }
   }
 
@@ -195,29 +200,31 @@ export function useApi() {
     return refreshChartData()
   }
 
-  // Called by loadAll() on mount and by App.vue when the user retries a
-  // failed data load. After a full reload both paths re-read every source;
-  // only then does the stale banner receive the all-clear.
+  // Called on mount and by App.vue's retry button. loadAll() already resets
+  // `error`, so a second read of /prices/latest would only duplicate work.
   async function retryLoad() {
     await loadAll()
-    if (!error.value) {
-      readReload()
-    }
   }
 
   let chartTimer = null
+  let logsTimer = null
 
   onMounted(async () => {
     await retryLoad()
+    // History is written every 5 minutes; the delivery panel changes on its
+    // own 10-minute cadence, so poll it more often than the chart.
     chartTimer = setInterval(() => {
       refreshChartData()
       refreshFeedHealth()
     }, 5 * 60 * 1000)
+    logsTimer = setInterval(refreshLogs, 60 * 1000)
   })
 
   onUnmounted(() => {
     if (chartTimer) clearInterval(chartTimer)
+    if (logsTimer) clearInterval(logsTimer)
     chartTimer = null
+    logsTimer = null
   })
 
   return {

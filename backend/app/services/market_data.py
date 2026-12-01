@@ -1,6 +1,6 @@
 import logging
 import threading
-from datetime import datetime, timezone, time
+from datetime import datetime, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -17,11 +17,15 @@ _last_live_at: datetime | None = None
 _broadcast_lock = threading.Lock()
 _price_event = {"last": None, "last_at": None}
 
+# The day's opening readings change at most once a day, so a per-day cache keeps
+# the live path from scanning the day's rows on every request.
+_open_lock = threading.Lock()
+_open_cache = {"day": None, "values": {}}
 
-def subscribe_price_event():
-    """Return a copy of the latest live price event, safe to read without locks."""
-    with _broadcast_lock:
-        return dict(_price_event)
+# A live quote whose INR price diverges from the converted COMEX reference by
+# more than this is corrupt, not a market move, and must not be stored.
+LIVE_RATIO_MIN = Decimal("0.5")
+LIVE_RATIO_MAX = Decimal("3.0")
 
 
 def _json_safe(obj):
@@ -80,12 +84,12 @@ def set_price_event(snapshot: dict | None, fresh: bool = True):
 def source_family(source) -> str:
     """Classify a price source into *mcx*, *estimate* or *spot* for chart filtering.
 
-    ``source`` is the ``source`` field stamped onto a metal entry. Live quotes
-    from the TradingView scanner carry a friendly name such as
-    ``"TradingView - MCX GOLD front-month futures"`` and must sort into *mcx*;
-    rows stored by the database carry ``"db"`` (the DB fallback) and are also
-    *mcx* so the chart is not filtered to an empty set. Anything carrying an
-    ``(estimate)`` tag stays *estimate*; everything else is *spot*.
+    ``source`` is the ``source`` field stamped onto a metal entry. The live
+    feeder is gold-api.com spot converted to INR, stamped
+    ``"gold_api - spot"``, so it sorts into *spot*. Legacy rows whose provider
+    still carries an MCX label sort into *mcx*: rows stored by the database
+    fallback carry ``"db"`` and stay *mcx* so the chart is never filtered to an
+    empty set. Anything carrying an ``(estimate)`` tag stays *estimate*.
     """
     s = (source or "").lower()
     if "mcx" in s or s in {"db", "database"}:
@@ -113,43 +117,69 @@ _FAMILY_SQL = {
 
 
 def _live_quote() -> dict | None:
-    # TradingView is the only live MCX source: it returns the rupee prices and
-    # the currency/DEX references in one call. Nothing else on this list emits
-    # a INR MCX quote, so when the scanner eventually returns we have the full
-    # feed and no further enrichment is required.
+    """One validated live quote, or ``None`` when the feed is unusable.
+
+    gold_api is the only registered feeder: it returns both metals in INR plus
+    the USD/INR cross-rate and the COMEX reference in one call. A quote whose
+    FX rate, per-gram price or spot ratio is outside a sane band is rejected so
+    a corrupt payload can never be stored or shown as a price; the caller then
+    falls back to the last saved snapshot with ``live: false``.
+    """
     quote = fetch_mcx_provider()
     if not quote:
         return None
 
-    fx = Decimal(str(quote["fx"]))
-    ounce = Decimal(str(Config.TROY_OUNCE_IN_GRAMS))
+    try:
+        fx = Decimal(str(quote["fx"]))
+        ounce = Decimal(str(Config.TROY_OUNCE_IN_GRAMS))
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        log.warning("Live quote rejected: unusable FX or ounce reference")
+        return None
+    if not ounce.is_finite() or ounce <= 0:
+        log.warning("Live quote rejected: TROY_OUNCE_IN_GRAMS is not positive")
+        return None
+    if not fx.is_finite() or not (
+        Decimal(str(Config.MIN_USD_INR)) <= fx <= Decimal(str(Config.MAX_USD_INR))
+    ):
+        log.warning(
+            "Live quote rejected: USD/INR %s is outside %s-%s",
+            fx,
+            Config.MIN_USD_INR,
+            Config.MAX_USD_INR,
+        )
+        return None
+
     metals = {}
     for symbol, key, per_gram_divisor, spot_key in (
         ("XAU", "gold", 10, "XAU"),
         ("XAG", "silver", 1000, "XAG"),
     ):
-        gram = (
-            Decimal(str(quote[key]["price"])) / per_gram_divisor
-        )  # gold per 10 g, silver per kg
-        spot_price = (quote.get("spot") or {}).get(spot_key)
-        if not spot_price or spot_price <= 0:
+        try:
+            # gold arrives per 10 g and silver per kg; both become per gram.
+            gram = Decimal(str(quote[key]["price"])) / per_gram_divisor
+            spot_price = Decimal(str((quote.get("spot") or {}).get(spot_key)))
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            log.warning("Live %s quote rejected: unusable price fields", key)
+            return None
+        if not gram.is_finite() or gram <= 0:
+            log.warning("Live %s quote rejected: non-positive INR price", key)
+            return None
+        if not spot_price.is_finite() or spot_price <= 0:
             log.warning(
-                "MCX %s quote rejected: the quote carries no COMEX %s reference",
+                "Live %s quote rejected: the quote carries no COMEX %s reference",
                 key,
                 spot_key,
             )
             return None
-        spot_gram = Decimal(str(spot_price)) * fx / ounce
+        spot_gram = spot_price * fx / ounce
         ratio = gram / spot_gram
-        # Keep the comparison as a diagnostic only. If the live scanner ever
-        # begins to report a misaligned quote, the ratio moves and the log
-        # surfaces it so the mismatch can be triaged. The dashboard stays up
-        # either way.
-        if not (Decimal("0.6") <= ratio <= Decimal("2.5")):
+        if not (LIVE_RATIO_MIN <= ratio <= LIVE_RATIO_MAX):
             log.warning(
-                "MCX %s price diverges %.2fx from the converted spot price (flagging, not rejecting)",
-                key, ratio,
+                "Live %s quote rejected: %.2fx away from the converted spot price",
+                key,
+                ratio,
             )
+            return None
         metals[symbol] = {
             # The live feed is global spot converted to INR (gold-api.com
             # returns the spot price; the old TradingView path reported the
@@ -163,7 +193,7 @@ def _live_quote() -> dict | None:
         }
     return {
         "metals": metals,
-        "fx": Decimal(str(quote["fx"])),
+        "fx": fx,
         "provider": quote["provider"],
         # The reading time of the quote itself: a cached quote keeps the time it
         # was actually fetched, so the dashboard never claims a stale price is new.
@@ -192,25 +222,49 @@ def feed_health(now: datetime | None = None) -> dict:
     }
 
 
-def _market_open_now() -> bool:
-    """True during IST market hours (09:00-23:55 Mon-Fri)."""
-    now = datetime.now(ZoneInfo("Asia/Kolkata"))
-    t = time(9, 0)
-    t_close = time(23, 55)
-    wd = now.isoweekday()
-    if wd > 5:
+def _market_open_now(now: datetime | None = None) -> bool:
+    """True while the global spot market is open.
+
+    The feed is spot converted to INR, not an MCX contract, so it follows the
+    spot week: Sunday 22:00 UTC through Friday 21:00 UTC, with a daily
+    settlement break from 21:00 to 22:00 UTC. The old 09:00-23:55 IST window
+    described MCX hours and labelled a 24/5 feed closed for nine hours a day.
+    """
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    minutes = now.hour * 60 + now.minute
+    weekday = now.isoweekday()
+    if weekday == 6:  # Saturday
         return False
-    now_time = now.time().replace(tzinfo=None)
-    return t <= now_time <= t_close
+    if weekday == 7:  # Sunday: reopens at 22:00 UTC
+        return minutes >= 22 * 60
+    if weekday == 5:  # Friday: closes at 21:00 UTC
+        return minutes < 21 * 60
+    return minutes < 21 * 60 or minutes >= 22 * 60
 
 
 def _today_open_per_10g() -> dict[str, Decimal]:
-    """First saved reading of the current IST day, per 10 g.
+    """First saved reading of the current IST day, per 10 g, cached per day.
 
     The dashboard compares the live close with this value to show the day's
     move. A failure here must never take the live quote down, so it is
     best-effort and returns an empty mapping when the DB is unavailable.
     """
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    with _open_lock:
+        if _open_cache["day"] == today:
+            return dict(_open_cache["values"])
+
+    values = _fetch_today_open_per_10g()
+    # Only cache a real answer: an empty mapping is the error path, and caching
+    # it would hide the day's open until the date changes.
+    if values:
+        with _open_lock:
+            _open_cache["day"] = today
+            _open_cache["values"] = values
+    return values
+
+
+def _fetch_today_open_per_10g() -> dict[str, Decimal]:
     try:
         conn = get_db()
         try:
@@ -233,6 +287,24 @@ def _today_open_per_10g() -> dict[str, Decimal]:
     except Exception:
         log.exception("Could not load today's opening readings")
         return {}
+
+
+def current_snapshot(max_age_seconds: int = 90) -> dict:
+    """Newest broadcast snapshot, fetched only when it has gone stale.
+
+    Every REST read and every socket connect used to rebuild the snapshot,
+    which meant a provider call and the opening-price query per request. The
+    60-second poller keeps the price event current, so reads inside
+    ``max_age_seconds`` reuse it.
+    """
+    with _broadcast_lock:
+        last = _price_event["last"]
+        last_at = _price_event["last_at"]
+    if last is not None and last_at is not None:
+        age = (datetime.now(timezone.utc) - last_at).total_seconds()
+        if age <= max_age_seconds:
+            return last
+    return get_latest_snapshot()
 
 
 def get_latest_snapshot() -> dict:
@@ -269,6 +341,9 @@ def get_latest_snapshot() -> dict:
                 "USD_INR": live["fx"],
                 "FX_SOURCE": live["provider"],
             },
+            # Carried on the broadcast too, so a socket client can tell a live
+            # reading from a replayed one without waiting for a REST refresh.
+            "feed": feed_health(),
         }
         set_price_event(snapshot, fresh=live["fresh"])
         return snapshot
@@ -292,6 +367,7 @@ def get_latest_snapshot() -> dict:
                 "metals": {"XAU": {}, "XAG": {}},
                 "fx": {"USD_INR": Decimal("0")},
                 "fx_source": "db",
+                "feed": feed_health(),
             }
 
         metals = {"XAU": {}, "XAG": {}}
@@ -355,6 +431,7 @@ def get_latest_snapshot() -> dict:
             "fx": fx,
             "fx_source": fx_source,
             "snapshot_id": None,
+            "feed": feed_health(),
         }
     finally:
         conn.close()
@@ -409,27 +486,5 @@ def get_open_close_delta(metal: str, family: str | None = None) -> dict:
             "delta": float(delta),
             "delta_pct": float(delta_pct),
         }
-    finally:
-        conn.close()
-
-
-def _get_daily_open(symbol: str) -> Decimal | None:
-    """Get the first price reading from DB for a metal.
-
-    Used as a proxy for the day's open price.
-    """
-    conn = get_db()
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT inr_per_gram FROM goldbot.metal_prices m "
-            "JOIN goldbot.price_snapshots s ON m.snapshot_id = s.id "
-            "WHERE m.symbol = %s "
-            "ORDER BY s.captured_at ASC LIMIT 1",
-            (symbol,),
-        )
-        row = cur.fetchone()
-        if row and row[0]:
-            return Decimal(str(row[0])) * Decimal("10")
     finally:
         conn.close()

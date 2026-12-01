@@ -11,7 +11,7 @@ shape every other provider returns:
 
     {\"gold\": {\"price\": INR per 10 g}, \"silver\": {\"price\": INR per kg},
      \"fx\": USD/INR, \"spot\": {\"XAU\": USD/oz, \"XAG\": USD/oz},
-     \"provider\": \"gold_api\", \"fetched_at\": <UTC now>, \"cached\": bool}
+     \"provider\": \"gold_api\", \"fetched_at\": <oldest source updatedAt>, \"cached\": bool}
 
 The rupee-level fields are derived from the troy-ounce spot price, so the
 displayed gold and silver numbers are spot-INR prices, not MCX futures.
@@ -96,19 +96,15 @@ def _request_quote() -> dict:
     gold = _get_price("XAU", "INR")
     silver = _get_price("XAG", "INR")
 
-    # raw prices are per troy ounce
-    # gold.price is per troy ounce in INR. Troy ounce = 31.1035 g, so price
-    # per 10 g is price x 10 / ounce. (Silver is priced per kg: price x 1000
-    # / ounce. The gold conversion here was once written backwards as /
-    # ounce / 10, which multiplied the per-gram result by 10 x 10 and pushed
-    # the displayed gold 100x too low.)
+    fetched_at = min(_source_updated_at(gold), _source_updated_at(silver))
+    age_seconds = (datetime.now(timezone.utc) - fetched_at).total_seconds()
+    if age_seconds > Config.FEED_STALE_SECONDS:
+        raise ValueError(
+            f"gold-api quote is stale ({age_seconds:.0f}s old; "
+            f"limit {Config.FEED_STALE_SECONDS}s)"
+        )
 
-    # raw prices are per troy ounce
-    # gold.price is per troy ounce in INR. Troy ounce = 31.1035 g, so the
-    # price per 10 g is price x 10 / ounce. Silver is priced per kg:
-    # price x 1000 / ounce. The gold conversion is price x 10 / ounce,
-    # NOT price / ounce / 10 (the latter multiplies the per-gram result
-    # by 10 x 10 and pushes the displayed gold 100x too low).
+    # The API returns INR per troy ounce; convert to the app's display units.
     gold_per_10g = gold["price"] * 10 / _ounce
     silver_per_kg = silver["price"] * 1000 / _ounce
 
@@ -124,9 +120,23 @@ def _request_quote() -> dict:
         fx,
         gold_usd,
         silver_usd,
-        datetime.now(timezone.utc),
+        fetched_at,
         cached=False,
     )
+
+
+def _source_updated_at(payload: dict) -> datetime:
+    """Parse gold-api's UTC reading timestamp rather than the request time."""
+    value = payload.get("updatedAt")
+    if not isinstance(value, str):
+        raise ValueError("gold-api returned no source update timestamp")
+    try:
+        updated_at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("gold-api returned an invalid source update timestamp") from exc
+    if updated_at.tzinfo is None:
+        raise ValueError("gold-api source update timestamp is missing a timezone")
+    return updated_at.astimezone(timezone.utc)
 
 
 def _get_price(symbol: str, currency: str) -> dict:
@@ -141,6 +151,14 @@ def _get_price(symbol: str, currency: str) -> dict:
     return payload
 
 
+def _quote_is_fresh(data: dict) -> bool:
+    fetched_at = data.get("fetched_at")
+    if not isinstance(fetched_at, datetime) or fetched_at.tzinfo is None:
+        return False
+    age_seconds = (datetime.now(timezone.utc) - fetched_at).total_seconds()
+    return age_seconds <= Config.FEED_STALE_SECONDS
+
+
 def _cached_quote_locked(now: float) -> dict | None:
     """Last good quote, marked cached, while it is still worth serving.
 
@@ -151,6 +169,8 @@ def _cached_quote_locked(now: float) -> dict | None:
     if data is None or data_at is None:
         return None
     if now - data_at > Config.FEED_STALE_SECONDS:
+        return None
+    if not _quote_is_fresh(data):
         return None
     return {**data, "cached": True}
 
@@ -173,6 +193,7 @@ def fetch_mcx() -> dict | None:
             _cache["data"] is not None
             and _cache["data_at"] is not None
             and now - _cache["data_at"] < CACHE_SECONDS
+            and _quote_is_fresh(_cache["data"])
         ):
             return _cache["data"]
         if _cache["retry_at"] is not None and now < _cache["retry_at"]:

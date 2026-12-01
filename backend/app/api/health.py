@@ -3,6 +3,7 @@ from flask import Blueprint, jsonify
 from app.config import Config
 from app.extensions import get_db
 from app.scheduler import manager as scheduler_manager
+from app.services.market_data import feed_health
 
 health_bp = Blueprint("health", __name__)
 
@@ -18,11 +19,20 @@ def health():
         cur.close()
         conn.close()
     except Exception as e:
+        # Never echo the driver message: a psycopg2 connection error can embed
+        # the full DSN, password included, on a public health endpoint.
         db_ok = False
-        db_err = str(e)
+        db_err = type(e).__name__
 
+    scheduler = scheduler_manager._scheduler
     return jsonify(
-        {"status": "ok" if db_ok else "degraded", "db": db_ok, "db_error": db_err}
+        {
+            "status": "ok" if db_ok else "degraded",
+            "db": db_ok,
+            "db_error": db_err,
+            "feed": feed_health(),
+            "scheduler_running": bool(scheduler and scheduler.running),
+        }
     ), (200 if db_ok else 503)
 
 

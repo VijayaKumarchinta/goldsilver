@@ -1,7 +1,7 @@
 # Flow — how the project executes
 
 This document describes what happens from the moment the process starts to the
-moment a dashboard client sees a fresh gold/silver price, and on every 30
+moment a dashboard client sees a fresh gold/silver price, and every 10
 minutes when Telegram receives a delivery.
 
 ---
@@ -32,19 +32,23 @@ minutes when Telegram receives a delivery.
 `backend/app/scheduler/manager.py` (`start_scheduler`):
 
 1. Creates one `BackgroundScheduler` with `timezone="UTC"`.
-2. Registers two jobs:
+2. Registers three jobs:
+   - `id="price_poll"`
+   - `IntervalTrigger(seconds=60)`
+   - `get_latest_snapshot`; it refreshes the live quote and broadcasts it so
+     the feed stays current without a client asking for it.
    - `id="chart_snapshot"`
    - `CronTrigger(minute="*/5", second=0, timezone="Asia/Kolkata")`
    - `scheduled_capture` with `"chart_update"` as the argument; it saves a
      history snapshot every 5 minutes and queues no notifications.
    - `id="periodic_update"`
-   - `CronTrigger(minute="*/30", second=0, timezone="Asia/Kolkata")`
+   - `CronTrigger(minute="*/10", second=0, timezone="Asia/Kolkata")`
    - `scheduled_periodic_update` as the callback
 3. Starts the scheduler.
 4. Logs each registered job.
 
-Telegram delivery stays on the 30-minute CronTrigger; the 5-minute job only
-records chart history. The browser requests the chart on the same 5-minute
+Telegram delivery stays on the 10-minute CronTrigger (the interval comes from
+`Config.UPDATE_INTERVAL_MINUTES`); the 5-minute job only records chart history. The browser requests the chart on the same 5-minute
 cadence and does not poll for live prices.
 
 > **Hosting caveat:** on Render's free tier the process sleeps after ~15 minutes
@@ -54,22 +58,27 @@ cadence and does not poll for live prices.
 
 ---
 
-## 3. Every 30 minutes — the delivery tick
+## 3. Every 10 minutes — the delivery tick
 
 `backend/app/scheduler/jobs.py` (`scheduled_periodic_update`):
 
 1. Calls `ensure_hourly_notification_schema()` so the
    `notification_jobs` table has `scheduled_for` / `next_attempt_at` columns
    and the unique schedule slot index exists.
-2. Calls `dispatch_pending(sender=create_sender())`:
-   - Opens a DB transaction.
-   - SELECTs `notification_jobs` rows with `status IN ('pending','sending','failed')`
-     and `attempts < 3` and `next_attempt_at <= NOW()`, using `SKIP LOCKED`.
+2. Calls `dispatch_pending()`:
+   - Claims due rows (`attempts < 3`, `next_attempt_at <= NOW()`) with
+     `SKIP LOCKED` in one short transaction, marks them `sending`, sets
+     `sending_since` and counts the attempt there, then commits.
+   - Processes each claimed job in its own transaction, so one slow Telegram
+     call never holds the row locks (or the transaction) for the whole batch.
    - For each row, it loads the snapshot, builds the message with
-     `format_price_message()`, and sends it through `sender.send()`.
+     `format_price_message()`, and sends it through the sender for that
+     destination's channel.
    - On success, marks the job `sent`. On exhaustion, `failed`. Otherwise it
-     reschedules with backoff `[30, 120, 480]` seconds and marks `pending`.
-   - Commits only when the whole batch is processed.
+     reschedules with backoff `[30, 120, 480]` seconds — or Telegram's
+     `retry_after` when the API supplied one — and marks `pending`.
+   - A job left in `sending` by a crashed process is reclaimed after a
+     5-minute lease; its attempt was already counted.
 3. Reads `get_notification_status()` to learn the last send attempt.
 4. Returns early with `{"due": False, "reason": "notification_pending"}` if a
    delivery for this period is already in progress.
@@ -96,7 +105,7 @@ On boot, after the scheduler starts, `start_scheduler()` calls
 `scheduled_periodic_update()` directly:
 
 1. The periodic update runs once at startup, not repeatedly.
-2. If Telegram and a valid snapshot are available, it posts the first 30-minute
+2. If Telegram and a valid snapshot are available, it posts the first 10-minute
    delivery immediately and sets the `notification_jobs` schedule slots so the
    next run cannot reprocess this slot.
 3. If the feed is stale or Telegram is misconfigured, the startup call logs the
@@ -108,11 +117,15 @@ On boot, after the scheduler starts, `start_scheduler()` calls
 
 `backend/app/services/market_data.py`:
 
-1. `_live_quote()` calls `metals_tradingview.fetch_mcx()`, which POSTs to the
-   TradingView scanner endpoint and parses gold, silver, USD/INR and COMEX spot
-   into a quote.
-2. The ratio guard (`0.95` to `1.6`) rejects a quote if gold or silver is
-   implausible; the feed then falls back to the last saved snapshot.
+1. `_live_quote()` calls the single registered provider,
+   `gold_api.fetch_mcx()`, which reads XAU/XAG in INR plus the USD/INR rate and
+   the COMEX spot reference.
+2. The quote is rejected — and the feed falls back to the last saved snapshot
+   with `live: false` — if its upstream `updatedAt` timestamp is invalid or
+   older than `FEED_STALE_SECONDS`, USD/INR is outside
+   `MIN_USD_INR`-`MAX_USD_INR`, a price is not positive, or an INR price sits
+   outside 0.5-3.0x the converted COMEX reference. Cached quotes are also
+   rejected once their source timestamp is stale.
 3. `get_latest_snapshot()` either:
    - returns a live snapshot with `metals.XAU.live = true` and
      `metals.XAG.live = true`, calling `set_price_event()`; or
@@ -155,7 +168,8 @@ There is no polling of `/api/prices/latest` for live prices.
    `https://api.telegram.org/bot<TOKEN>/sendMessage` with `parse_mode: MarkdownV2`.
 4. The API returns `{ok: true, ...}` → job becomes `sent`.
 5. The API rejects or the network fails → the job is retried up to 3 times with
-   backoff `[30, 120, 480]` seconds, then marked `failed`.
+   backoff `[30, 120, 480]` seconds (or the `retry_after` Telegram returned),
+   then marked `failed`.
 6. `backend/app/api/logs.py` reads those statuses and exposes them at
    `/api/logs` for the delivery panel.
 
@@ -164,7 +178,7 @@ There is no polling of `/api/prices/latest` for live prices.
 ## 8. End-to-end summary
 
 ```text
-[TradingView scanner] -> [metals_tradingview.fetch_mcx]
+[gold-api.com spot] -> [gold_api.fetch_mcx]
         |
         v
 [market_data._live_quote] -> [market_data.set_price_event]
@@ -173,7 +187,7 @@ There is no polling of `/api/prices/latest` for live prices.
 [Flask-SocketIO broadcast: price_update] --> [Browser dashboard watches useSocket().latest]
         |
         v
-[scheduler manager: CronTrigger */30] -> [scheduled_periodic_update]
+[scheduler manager: CronTrigger */10] -> [scheduled_periodic_update]
         |
         v
 [ensure_hourly_notification_schema] -> [create_jobs: insert notification_jobs rows]
@@ -209,7 +223,7 @@ There is no polling of `/api/prices/latest` for live prices.
    +-- start_scheduler()
    |     +-- BackgroundScheduler (UTC)
    |     +-- CronTrigger */5 Asia/Kolkata -> chart history snapshot
-   |     +-- CronTrigger */30 Asia/Kolkata -> Telegram delivery
+   |     +-- CronTrigger */10 Asia/Kolkata -> Telegram delivery
    |     +-- start()
    |     +-- scheduled_periodic_update()  <- one startup delivery check
    |
@@ -224,7 +238,7 @@ There is no polling of `/api/prices/latest` for live prices.
 5. Every 5 minutes -> scheduled_capture("chart_update") -> history snapshot
    |
    v
-6. Every 30 minutes -> scheduled_periodic_update -> dispatch_pending -> Telegram
+6. Every 10 minutes -> scheduled_periodic_update -> dispatch_pending -> Telegram
    +-- /api/logs shows sent/failed + retry status
 ```
 
@@ -270,31 +284,33 @@ Key socket protocol:
 
 | Store | Used for |
 | --- | --- |
-| PostgreSQL `goldbot` schema | `price_snapshots` (each captured price set + `live` flag), `metal_prices` (per-metal rows for a snapshot), `fx_rates`, `notification_jobs` (30-minute delivery schedule + retry), `destinations` (enabled Telegram channels) |
+| PostgreSQL `goldbot` schema | `price_snapshots` (each captured price set + `live` flag), `metal_prices` (per-metal rows for a snapshot), `fx_rates`, `notification_jobs` (10-minute delivery schedule + retry), `destinations` (enabled Telegram channels) |
 | `backend/app/config.py` (`Config.DATABASE_URL`) and `backend/app/extensions.py:get_db()` | Connection string + `SET search_path TO goldbot, public` (`extensions.py:6`) |
-| TradingView scanner (HTTP) | Live gold/silver/USD-INR/COMEX quotes fetched by `metals_tradingview.fetch_mcx()` (`providers/metals_tradingview.py`) |
+| gold-api.com (HTTP) | Live gold/silver spot in INR, USD/INR and the COMEX reference, fetched by `gold_api.fetch_mcx()` (`providers/gold_api.py`) |
 | Telegram API | Delivery target; `TelegramSender` POSTs to `https://api.telegram.org/bot<TOKEN>/sendMessage` (`messaging/telegram.py`) |
 
 Storage flow:
 
-1. `market_data.get_latest_snapshot()` — live path builds a snapshot from
-   `metals_tradingview.fetch_mcx()` results, marks `XAU`/`XAG` `live: true`,
-   calls `set_price_event()` (`market_data.py:132`), and *optionally* writes it to PostgreSQL
+1. `market_data.get_latest_snapshot()` — the live path builds a validated
+   snapshot from `gold_api.fetch_mcx()`, marks `XAU`/`XAG` `live: true`, calls
+   `set_price_event()`, and *optionally* writes it to PostgreSQL
    (`repositories/prices.save_snapshot`).
 2. The same snapshot object is what `set_price_event()` broadcasts, so clients and the scheduler
    read exactly one source of truth.
-3. `scheduled_periodic_update()` (every 30 minutes, `manager.py:13-16`) calls
+3. `scheduled_periodic_update()` (every 10 minutes, `Config.UPDATE_INTERVAL_MINUTES`) calls
    `ensure_hourly_notification_schema()`, then `create_jobs()` inserts one
-   `notification_jobs` row per enabled destination (`repositories/notifications.py`), then
-   `dispatch_pending()` sends it.
-4. `dispatch_pending()` SELECTs the pending/failed rows with `SKIP LOCKED` (`notification_dispatcher.py:203-207`),
-   loads the snapshot, formats `format_price_message()` (`message_formatter.py`),
-   and `sender.send()`es it through `TelegramSender` (`telegram.py:8`).
+   `notification_jobs` row per enabled destination (`notification_dispatcher.py`
+   `create_jobs`), then `dispatch_pending()` sends it.
+4. `dispatch_pending()` claims the due rows with `SKIP LOCKED`
+   (`notification_dispatcher.py` `_claim_jobs`), then loads each snapshot,
+   formats `format_price_message()` (`message_formatter.py`), and
+   `sender.send()`es it through the sender for the destination's channel
+   (`TelegramSender`, `telegram.py`).
 
 ### 10.3 How the data passes from backend → frontend (live price)
 
 ```text
-market_data._live_quote()                       <- TradingView fetch_mcx
+market_data._live_quote()                       <- gold_api.fetch_mcx
         |
         v
 market_data.set_price_event(snapshot)           <- stores _price_event (dict)
@@ -343,8 +359,9 @@ Notes:
 | Lines | Config |
 | --- | --- |
 | `BackgroundScheduler(timezone="UTC")` | scheduler instance |
+| `id="price_poll"` | `IntervalTrigger(seconds=60)` → `get_latest_snapshot` (refresh + broadcast) |
 | `id="chart_snapshot"` | `CronTrigger(minute="*/5", second=0, timezone="Asia/Kolkata")` → `scheduled_capture("chart_update")` |
-| `id="periodic_update"` | `CronTrigger(minute="*/30", second=0, timezone="Asia/Kolkata")` → `scheduled_periodic_update` |
+| `id="periodic_update"` | `CronTrigger(minute="*/10", second=0, timezone="Asia/Kolkata")` → `scheduled_periodic_update` (guarded by a Postgres advisory lock) |
 | `start()` | logs each registered job |
 
 ### 10.6 Startup order (what runs, in what sequence)
@@ -363,7 +380,7 @@ Notes:
    +-- start_scheduler()
    |     +-- BackgroundScheduler
    |     +-- CronTrigger */5 Asia/Kolkata -> chart history snapshot
-   |     +-- CronTrigger */30 Asia/Kolkata -> Telegram delivery
+   |     +-- CronTrigger */10 Asia/Kolkata -> Telegram delivery
    |     +-- start()
    |     +-- scheduled_periodic_update()  <- one-time first delivery at startup
    |
@@ -378,6 +395,6 @@ Notes:
 5. Every 5 minutes -> scheduled_capture("chart_update") -> snapshot saved for history
    |
    v
-6. Every 30 minutes -> scheduled_periodic_update -> dispatch_pending -> Telegram
+6. Every 10 minutes -> scheduled_periodic_update -> dispatch_pending -> Telegram
    +-- /api/logs shows sent/failed + retry status
 ```

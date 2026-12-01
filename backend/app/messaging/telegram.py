@@ -27,10 +27,16 @@ class TelegramSender(Sender):
             body = resp.json()
             if resp.ok and body.get("ok"):
                 return {"ok": True, "detail": "sent"}
-            return {
+            payload = {
                 "ok": False,
                 "detail": f"telegram_http_{resp.status_code}: {body.get('description', 'no description')}",
             }
+            # On 429 Telegram states exactly how long to wait; pass it through
+            # so the dispatcher does not apply a fixed backoff instead.
+            retry_after = (body.get("parameters") or {}).get("retry_after")
+            if retry_after is not None:
+                payload["retry_after"] = retry_after
+            return payload
         except requests.RequestException as e:
             detail = str(e).replace(url, "Telegram API endpoint")
             detail = detail.replace(Config.TELEGRAM_BOT_TOKEN, "[redacted]")

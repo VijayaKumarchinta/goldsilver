@@ -7,17 +7,18 @@ the scheduler health contract that regressed when the blueprint imported
 
 from datetime import datetime, timezone
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from flask import Flask
 
 from app.api import prices as prices_api
 from app.api.health import health_bp
-from app.repositories.history import MAX_POINTS, _downsample
-from app.services.market_data import _FAMILY_SQL
+from app.repositories.history import MAX_POINTS, _downsample, _drop_price_outliers
+from app.services.market_data import _FAMILY_SQL, _market_open_now
 from app.scheduler import manager
 from app.services import notification_dispatcher as dispatcher
 from app.services.notification_dispatcher import _next_cron_slot_ist
-from app.services.message_formatter import format_price_message
+from app.services.message_formatter import _next_ist_load, format_price_message
 from app.services.rates import KARAT_FACTORS, STATE_DATA, purity_rows, state_rows
 
 
@@ -34,6 +35,24 @@ def test_family_filter_stays_grouped_after_and():
     # ignored the 1D/7D/30D time window and every range returned all history.
     for family, clause in _FAMILY_SQL.items():
         assert clause.startswith("(") and clause.endswith(")"), family
+
+
+def test_chart_blanks_a_single_implausible_reading():
+    # One row stored 100x too low used to stretch the axis so far that a day
+    # of real prices rendered as a flat line.
+    values = ["110000", "110500", "1093", "110200", "110800"]
+    items = [
+        {"time": str(index), "XAU": Decimal(value), "XAG": Decimal("150")}
+        for index, value in enumerate(values)
+    ]
+
+    cleaned = _drop_price_outliers(items, "XAU")
+
+    assert cleaned[2]["XAU"] is None
+    assert all(item["XAU"] is not None for index, item in enumerate(cleaned) if index != 2)
+    # A consistently scaled series is left alone.
+    consistent = [{"XAU": Decimal(v), "XAG": None} for v in ("110000", "110500")]
+    assert _drop_price_outliers(consistent, "XAU") == consistent
 
 
 def test_downsample_is_identity_below_cap():
@@ -61,34 +80,31 @@ def test_state_rows_cover_every_configured_state():
     assert all(row["diff_pct"] == "8.40" for row in rows)
 
 
-def test_next_send_is_aligned_to_a_real_cron_tick():
-    # The client drives 'Next send' from IST only (the Telegram 'Next update'
-    # and the dashboard _next_ist_load share the same clock). Pass a UTC
-    # moment in and get the IST :00/:30 boundary back, converted to UTC.
-    # A :30 (IST) moment lands as itself; a minute past the slot advances to
-    # the next hour; before :30 it rolls forward to the next :30.
+def test_next_send_is_aligned_to_the_telegram_interval():
+    # 'Next send' uses the same IST slots as the cron (every
+    # Config.UPDATE_INTERVAL_MINUTES, 10 by default). A moment on a slot lands
+    # as itself; anything after it rolls forward to the next slot.
     assert _next_cron_slot_ist(
         datetime(2026, 11, 25, 14, 6, tzinfo=timezone.utc)
-    ) == datetime(2026, 11, 25, 14, 30, tzinfo=timezone.utc)
+    ) == datetime(2026, 11, 25, 14, 10, tzinfo=timezone.utc)
     assert _next_cron_slot_ist(
         datetime(2026, 11, 25, 14, 36, tzinfo=timezone.utc)
-    ) == datetime(2026, 11, 25, 15, 0, tzinfo=timezone.utc)
+    ) == datetime(2026, 11, 25, 14, 40, tzinfo=timezone.utc)
     assert _next_cron_slot_ist(
         datetime(2026, 11, 25, 14, 30, tzinfo=timezone.utc)
     ) == datetime(2026, 11, 25, 14, 30, tzinfo=timezone.utc)
 
 
-def test_next_send_is_aligned_to_a_real_cron_tick_utc_boundary():
-    # The stored next_send_at is a UTC instant that corresponds to the IST
-    # boundary. After 14:30:59 IST the next slate is 15:00 IST, never a tick
-    # already behind the user's clock. A UTC instant that is still inside the
-    # current IST :30 slot must not roll back to the previous slate.
-    # 14:30:59 UTC == 14:00:59 IST, which is inside the 13:30-14:00 slot, so
-    # the next slate is 14:30 IST (19:30 UTC). 14:30:59 is on the 14:30 IST
-    # slate only if the UTC falls on that IST boundary.
+def test_next_send_never_rolls_back_a_slot_the_utc_clock_is_inside():
+    # 19:30:59 UTC is 01:00:59 IST: the 01:00 slot is still current, so the
+    # next slate is 01:10 IST (19:40 UTC), never the slot behind it.
     assert _next_cron_slot_ist(
         datetime(2026, 11, 25, 19, 30, 59, tzinfo=timezone.utc)
     ) == datetime(2026, 11, 25, 19, 30, tzinfo=timezone.utc)
+    # 14:21 UTC is 19:51 IST, mid-slot: the next slate is 20:00 IST (14:30 UTC).
+    assert _next_cron_slot_ist(
+        datetime(2026, 11, 25, 14, 21, tzinfo=timezone.utc)
+    ) == datetime(2026, 11, 25, 14, 30, tzinfo=timezone.utc)
 
 def test_latest_does_not_label_a_saved_fallback_as_live(monkeypatch):
     fallback = {
@@ -114,7 +130,7 @@ def test_latest_does_not_label_a_saved_fallback_as_live(monkeypatch):
         },
         "fx": {"USD_INR": 92.22},
     }
-    monkeypatch.setattr(prices_api, "get_latest_snapshot", lambda: fallback)
+    monkeypatch.setattr(prices_api, "current_snapshot", lambda: fallback)
 
     app = Flask(__name__)
     app.register_blueprint(prices_api.prices_bp, url_prefix="/api/prices")
@@ -146,7 +162,7 @@ def test_purity_and_states_survive_the_decimal_rate_snapshot(monkeypatch):
         },
         "fx": {"USD_INR": Decimal("92.22")},
     }
-    monkeypatch.setattr(prices_api, "get_latest_snapshot", lambda: fallback)
+    monkeypatch.setattr(prices_api, "current_snapshot", lambda: fallback)
 
     app = Flask(__name__)
     app.register_blueprint(prices_api.prices_bp, url_prefix="/api/prices")
@@ -172,6 +188,33 @@ def test_purity_rows_accepts_integer_inputs():
     rows = purity_rows(120000, 1400)
     assert rows[0]["per_gram"] == "12000.00"
     assert rows[3]["per_gram"] == "140.00"
+
+
+def test_next_update_is_never_a_time_that_already_passed():
+    ist = ZoneInfo("Asia/Kolkata")
+    # 10:07 must advertise 10:10, not the 10:05 slot that has already run.
+    assert _next_ist_load(datetime(2026, 11, 25, 10, 7, 30, tzinfo=ist)).endswith(
+        "10:10 AM IST"
+    )
+    # A :58 reading must roll over the hour instead of repeating 10:55.
+    assert _next_ist_load(datetime(2026, 11, 25, 10, 58, tzinfo=ist)).endswith(
+        "11:00 AM IST"
+    )
+
+
+def test_market_hours_follow_the_spot_week_not_mcx_hours():
+    utc = timezone.utc
+    # Monday 03:00 UTC is 08:30 IST: spot is open, MCX hours said closed.
+    assert _market_open_now(datetime(2026, 11, 23, 3, 0, tzinfo=utc)) is True
+    # Daily settlement break.
+    assert _market_open_now(datetime(2026, 11, 23, 21, 30, tzinfo=utc)) is False
+    assert _market_open_now(datetime(2026, 11, 23, 22, 30, tzinfo=utc)) is True
+    # Friday close and the weekend.
+    assert _market_open_now(datetime(2026, 11, 27, 21, 30, tzinfo=utc)) is False
+    assert _market_open_now(datetime(2026, 11, 28, 12, 0, tzinfo=utc)) is False
+    # Sunday evening reopen.
+    assert _market_open_now(datetime(2026, 11, 29, 21, 0, tzinfo=utc)) is False
+    assert _market_open_now(datetime(2026, 11, 29, 22, 0, tzinfo=utc)) is True
 
 
 def test_price_message_is_short_and_keeps_the_key_numbers():
@@ -248,9 +291,20 @@ def test_dispatch_sends_to_chat_identifier_not_local_row_id(monkeypatch):
             self.sent_to.append(identifier)
             return {"ok": True, "detail": "sent"}
 
+    valid_snapshot = {
+        "captured_at": "2026-11-25T14:06:00+00:00",
+        "metals": {
+            "XAU": {"inr_per_gram": "11991.80"},
+            "XAG": {"inr_per_gram": "140.16"},
+        },
+        "fx": {"USD_INR": "92.22"},
+    }
+
     monkeypatch.setattr(dispatcher, "get_db", lambda: FakeConn())
     monkeypatch.setattr(dispatcher, "ensure_hourly_notification_schema", lambda: None)
-    monkeypatch.setattr(dispatcher, "_load_snapshot", lambda cur, snapshot_id: {})
+    monkeypatch.setattr(
+        dispatcher, "_load_snapshot", lambda cur, snapshot_id: valid_snapshot
+    )
     monkeypatch.setattr(dispatcher, "format_price_message", lambda snap, event: "x")
 
     sender = FakeSender()
