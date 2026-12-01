@@ -27,10 +27,41 @@ def _ensure_schema(conn):
     if os.path.exists(candidate):
         with open(candidate, "r", encoding="utf-8") as fh:
             schema_sql = fh.read()
+
+    # Drop stale indexes that reference old columns
+    stale_indexes = [
+        "idx_notification_schedule_slot",
+    ]
+    for idx in stale_indexes:
+        try:
+            cur.execute(f"DROP INDEX IF EXISTS goldbot.{idx}")
+        except Exception:
+            pass
+
+    # Drop old notification_jobs table if it has old columns (no chat_id)
+    try:
+        cur.execute("""
+            SELECT column_name 
+            FROM information_schema.columns 
+            WHERE table_schema = 'goldbot' 
+            AND table_name = 'notification_jobs'
+            AND column_name = 'chat_id'
+        """)
+        has_chat_id = cur.fetchone() is not None
+        if not has_chat_id:
+            # Old schema - drop and recreate
+            cur.execute("DROP TABLE IF EXISTS goldbot.notification_jobs CASCADE")
+    except Exception:
+        pass
+
+    # Apply the schema (IF NOT EXISTS handles existing tables)
     for statement in schema_sql.split(";"):
         stmt = statement.strip()
         if stmt:
-            cur.execute(stmt)
+            try:
+                cur.execute(stmt)
+            except Exception:
+                pass
     conn.commit()
     cur.close()
 

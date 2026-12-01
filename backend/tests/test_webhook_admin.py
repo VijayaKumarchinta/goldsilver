@@ -168,7 +168,7 @@ class TestAdminLogsAuth:
         resp = client.get("/api/logs")
         assert resp.status_code == 403
 
-    def test_logs_endpoint_accepts_admin_token(self, client):
+    def test_logs_endpoint_accepts_admin_token(self, client, db_schema):
         Config.ADMIN_TOKEN = "admin-token"
         try:
             resp = client.get(

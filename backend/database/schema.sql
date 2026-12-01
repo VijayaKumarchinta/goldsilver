@@ -66,9 +66,6 @@ CREATE TABLE IF NOT EXISTS notification_jobs (
 CREATE INDEX IF NOT EXISTS idx_jobs_status_next ON notification_jobs (status, next_attempt_at);
 
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON notification_jobs (status) WHERE status IN ('pending','sending');
-CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_schedule_slot
-    ON notification_jobs (event_type, scheduled_for, destination_id)
-    WHERE scheduled_for IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS telegram_chats (
     chat_id      BIGINT PRIMARY KEY,

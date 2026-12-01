@@ -47,11 +47,13 @@ def list_logs():
     try:
         cur = conn.cursor(cursor_factory=RealDictCursor)
         cur.execute("""
-            SELECT j.id, j.event_type, j.status, j.attempts, j.last_error,
-                   j.created_at, j.updated_at, j.scheduled_for,
-                   d.channel, d.identifier, d.label
+            SELECT j.id, j.kind, j.status, j.attempts, j.last_error,
+                   j.created_at, j.updated_at, j.sent_at,
+                   tc.chat_type, tc.username,
+                   s.metals, s.cadence, s.enabled
             FROM notification_jobs j
-            JOIN destinations d ON d.id = j.destination_id
+            JOIN telegram_chats tc ON tc.chat_id = j.chat_id
+            LEFT JOIN subscriptions s ON s.chat_id = j.chat_id
             ORDER BY j.id DESC
             LIMIT 50
             """)
@@ -70,15 +72,17 @@ def list_logs():
             logs.append(
                 {
                     "id": r["id"],
-                    "event_type": r["event_type"],
-                    "destination": r["label"] or r["identifier"],
-                    "platform": r["channel"],
+                    "kind": r["kind"],
+                    "chat_type": r["chat_type"],
+                    "username": r["username"],
+                    "metals": r["metals"],
+                    "cadence": r["cadence"],
+                    "sub_enabled": r["enabled"],
                     "status": r["status"],
                     "attempts": r["attempts"],
                     "created_at": _iso(r["created_at"]),
                     "updated_at": _iso(r["updated_at"]),
-                    "scheduled_for": _iso(r["scheduled_for"]),
-                    "sent_at": _iso(r["updated_at"]) if r["status"] == "sent" else None,
+                    "sent_at": _iso(r["sent_at"]) if r["status"] == "sent" else None,
                     "note": note,
                     "last_error": _safe_error(r["last_error"]),
                 }
