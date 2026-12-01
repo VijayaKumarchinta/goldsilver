@@ -8,6 +8,19 @@ from app.services.notification_dispatcher import get_notification_status
 logs_bp = Blueprint("logs", __name__)
 
 
+def _require_admin():
+    """Reject requests that do not present a matching admin token.
+
+    The logs and admin endpoints expose chat identifiers and delivery status,
+    so they are not public in a multi-user deployment.
+    """
+    from flask import request, jsonify, abort
+
+    provided = request.headers.get("X-Admin-Token")
+    if not provided or provided != Config.ADMIN_TOKEN:
+        abort(403)
+
+
 def _iso(value):
     return value.isoformat() if value else None
 
@@ -24,6 +37,7 @@ def _safe_error(value):
 
 @logs_bp.route("", methods=["GET"])
 def list_logs():
+    _require_admin()
     delivery = get_notification_status()
     delivery = {
         key: _iso(value) if key.endswith("_at") else value

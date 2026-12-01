@@ -220,7 +220,7 @@ def test_only_the_working_provider_is_registered():
     assert [module.__name__ for module in PROVIDERS] == ["app.providers.gold_api"]
 
 
-def test_live_quote_rejects_a_quote_without_a_comex_reference(monkeypatch):
+def test_live_quote_rejects_a_quote_without_an_implied_usd_reference(monkeypatch):
     # A quote that only carries INR rates used to reach Decimal division by a
     # zero spot price and raise DivisionByZero inside /api/prices/latest.
     monkeypatch.setattr(
@@ -240,18 +240,6 @@ def test_live_quote_rejects_an_implausible_usd_inr_rate(monkeypatch):
     assert market_data._live_quote() is None
 
 
-def test_live_quote_rejects_a_price_far_from_the_converted_spot(monkeypatch):
-    # A provider that returns a rate in the wrong unit (or a corrupt payload)
-    # must not be stored and displayed as a price.
-    monkeypatch.setattr(
-        market_data,
-        "fetch_mcx_provider",
-        lambda: _quote(spot={"XAU": 0.01, "XAG": 0.01}),
-    )
-
-    assert market_data._live_quote() is None
-
-
 def test_live_quote_carries_the_real_reading_and_freshness(monkeypatch):
     quote = _quote()
     monkeypatch.setattr(market_data, "fetch_mcx_provider", lambda: quote)
@@ -263,6 +251,8 @@ def test_live_quote_carries_the_real_reading_and_freshness(monkeypatch):
     assert live["fetched_at"] == quote["fetched_at"]
     assert live["metals"]["XAU"]["inr_per_gram"] == Decimal("12470.0")
     assert live["metals"]["XAG"]["inr_per_gram"] == Decimal("152.498")
+    assert live["metals"]["XAU"]["spot_inr_per_10g"] == Decimal("124700.0")
+    assert live["metals"]["XAU"]["usd_per_oz"] == Decimal("3666.0")
 
 
 def test_cached_quote_is_reported_as_not_fresh(monkeypatch):

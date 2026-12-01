@@ -46,22 +46,60 @@ CREATE TABLE IF NOT EXISTS destinations (
 );
 
 CREATE TABLE IF NOT EXISTS notification_jobs (
-    id              BIGSERIAL PRIMARY KEY,
-    snapshot_id     BIGINT NOT NULL REFERENCES price_snapshots(id) ON DELETE CASCADE,
-    destination_id  BIGINT NOT NULL REFERENCES destinations(id) ON DELETE CASCADE,
-    event_type      VARCHAR(50) NOT NULL,
-    status          VARCHAR(20) NOT NULL DEFAULT 'pending',
-    attempts        INT NOT NULL DEFAULT 0,
-    last_error      TEXT,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    id             BIGSERIAL PRIMARY KEY,
+    chat_id        BIGINT NOT NULL REFERENCES telegram_chats(chat_id),
+    snapshot_id    BIGINT NOT NULL REFERENCES price_snapshots(id) ON DELETE CASCADE,
+    kind           TEXT NOT NULL,          -- 'periodic' | 'open' | 'close' | 'alert' | 'reply'
+    slot_key       TEXT NOT NULL,          -- e.g. '10m:2026-12-01T10:20+05:30'
+    payload        JSONB NOT NULL,         -- text, parse_mode, snapshot_id
+    status         TEXT NOT NULL DEFAULT 'pending'
+                   CHECK (status IN ('pending','sending','sent','retry','failed','dead')),
+    attempts       INT NOT NULL DEFAULT 0,
+    last_error     TEXT,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    scheduled_for   TIMESTAMPTZ,
-    CONSTRAINT uq_job_dedupe UNIQUE (snapshot_id, event_type, destination_id),
-    CONSTRAINT chk_job_status CHECK (status IN ('pending','sending','sent','failed'))
+    lease_until    TIMESTAMPTZ,
+    sent_at        TIMESTAMPTZ,
+    UNIQUE (chat_id, kind, slot_key)
 );
+CREATE INDEX IF NOT EXISTS idx_jobs_status_next ON notification_jobs (status, next_attempt_at);
 
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON notification_jobs (status) WHERE status IN ('pending','sending');
 CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_schedule_slot
     ON notification_jobs (event_type, scheduled_for, destination_id)
     WHERE scheduled_for IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS telegram_chats (
+    chat_id      BIGINT PRIMARY KEY,
+    chat_type    TEXT NOT NULL CHECK (chat_type IN ('private','group','supergroup','channel')),
+    username     TEXT,
+    language     TEXT NOT NULL DEFAULT 'en',
+    status       TEXT NOT NULL DEFAULT 'active'
+                 CHECK (status IN ('active','blocked','left')),
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_seen_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+    chat_id        BIGINT PRIMARY KEY REFERENCES telegram_chats(chat_id) ON DELETE CASCADE,
+    metals         TEXT[] NOT NULL DEFAULT ARRAY['gold','silver']
+                   CHECK (ARRAY_LENGTH(metals, 1) IS NOT NULL),
+    cadence        TEXT NOT NULL DEFAULT 'hourly'
+                   CHECK (cadence IN ('10m','hourly','open_close','alerts_only')),
+    alert_z        REAL,
+    quiet_start    TIME,
+    quiet_end      TIME,
+    enabled        BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS ai_generations (
+    id          BIGSERIAL PRIMARY KEY,
+    slot_key    TEXT NOT NULL,
+    purpose     TEXT NOT NULL CHECK (purpose IN ('commentary','qa','alert')),
+    outcome     TEXT NOT NULL CHECK (outcome IN ('ai_sent','ai_fallback')),
+    reason      TEXT,
+    latency_ms  INT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

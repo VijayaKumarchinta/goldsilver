@@ -2,9 +2,11 @@ services:
   - type: web
     name: gold-silver-bot
     env: python
-    plan: free
+    plan: starter  # always-on required for webhook + scheduler
     buildCommand: pip install -r requirements.txt
-    startCommand: cd backend && python run.py
+    startCommand: gunicorn -w 1 --threads 100 -b 0.0.0.0:$PORT wsgi:app
+    healthCheckPath: /api/health/ready
+    healthCheckTimeout: 600
     envVars:
       - key: DATABASE_URL
         fromDatabase:
@@ -12,18 +14,26 @@ services:
           property: connectionString
       - key: SECRET_KEY
         generateValue: true
-      - key: FLASK_ENV
-        value: production
-      - key: RENDER
-        value: "1"
       - key: TELEGRAM_BOT_TOKEN
         sync: false
-      - key: TELEGRAM_CHAT_ID
+      - key: TELEGRAM_WEBHOOK_SECRET
+        generateValue: true
+      - key: WEBHOOK_PATH_SECRET
+        generateValue: true
+      - key: ADMIN_TOKEN
+        generateValue: true
+      - key: PUBLIC_BASE_URL
         sync: false
-    healthCheckPath: /api/health
-    healthCheckTimeout: 600
+      - key: AUTO_SET_WEBHOOK
+        value: "1"
+      - key: AI_MESSAGE_ENABLED
+        value: "0"
+      - key: LLM_PROVIDER
+        value: "ollama"
+      - key: LLM_MODEL
+        value: "qwen3:1.7b"
 
 databases:
   - name: gold-silver-db
-    databaseName: gold_silver_bot
-    plan: free
+    databaseName: goldbot
+    plan: starter  # paid tier: no 30-day expiry, has backups

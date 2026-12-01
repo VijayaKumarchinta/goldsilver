@@ -9,6 +9,7 @@ from app.scheduler.jobs import scheduled_capture, scheduled_periodic_update
 from app.services.market_data import get_latest_snapshot
 
 log = logging.getLogger(__name__)
+
 _scheduler = None
 
 
@@ -22,10 +23,11 @@ def start_scheduler():
     jobs = [
         (
             # Keep the broadcast (and the snapshot the REST reads reuse) current
-            # without waiting for a browser to ask for it. The provider caches
-            # a quote for 60s, so this is one upstream request per minute.
+            # without waiting for a browser to ask for it. The provider cache is
+            # shorter than this interval, so every poll reads the source fresh
+            # and the dashboard is never more than one poll behind it.
             "price_poll",
-            IntervalTrigger(seconds=60),
+            IntervalTrigger(seconds=20),
             get_latest_snapshot,
             [],
         ),
@@ -112,7 +114,28 @@ def start_scheduler():
 
 
 def shutdown_scheduler():
+    """Legacy alias for close(). Kept so existing shutdown paths still work."""
+    return close()
+
+
+
+def running() -> bool:
+    return bool(_scheduler and _scheduler.running)
+
+
+def scheduler():
+    """Return the live scheduler object, or None once the service has shut down."""
+    return _scheduler
+
+
+def close():
+    """Best-effort cleanup at shutdown. Safe to call more than once."""
     global _scheduler
-    if _scheduler:
-        _scheduler.shutdown(wait=False)
+
+    try:
+        if _scheduler:
+            _scheduler.shutdown(wait=False)
+    except Exception:
+        log.exception("Failed to stop the scheduler cleanly")
+    finally:
         _scheduler = None

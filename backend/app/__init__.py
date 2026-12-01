@@ -7,6 +7,7 @@ from app.config import Config
 from app.api.prices import prices_bp
 from app.api.health import health_bp
 from app.api.logs import logs_bp
+from app.api.telegram_webhook import webhook_bp
 from app.repositories.destinations import ensure_telegram_destination
 from app.scheduler.manager import start_scheduler
 from app.services.market_data import _json_safe, current_snapshot
@@ -38,6 +39,7 @@ def create_app(start_sched: bool = True):
     app.register_blueprint(health_bp, url_prefix="/api/health")
     app.register_blueprint(prices_bp, url_prefix="/api/prices")
     app.register_blueprint(logs_bp, url_prefix="/api/logs")
+    app.register_blueprint(webhook_bp, url_prefix="/telegram/webhook")
 
     dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     if dist.is_dir():

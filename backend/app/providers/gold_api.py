@@ -21,9 +21,9 @@ The provider returns one quote in the shape every other provider must match:
     }
 
 The rupee-level fields are derived from the troy-ounce spot price, so the
-displayed gold and silver numbers are spot-INR prices. The USD/oz COMEX
-reference is the INR spot divided by USD/INR, which is what the Telegram
-message and the COMEX line on the dashboard display.
+displayed gold and silver numbers are spot-INR prices. The USD/oz equivalent
+is derived from the same INR quote and USD/INR rate; it is not an independent
+COMEX quote.
 """
 
 import logging
@@ -38,11 +38,11 @@ from app.config import Config
 
 log = logging.getLogger(__name__)
 
-# Conservative ceiling for a free, keyless endpoint: one live read per
-# minute keeps the dashboard fed and stays well clear of any shared-egress
-# limits (the provider archives the reading it held, so a cached replay is
-# still a real timestamp the dashboard can show).
-CACHE_SECONDS = 60
+# Kept below the scheduler's 20-second poll so every poll gets a real read
+# and the dashboard lags the source by one poll at most. That is three quote
+# fetches a minute (six HTTP calls), far inside gold-api.com's free limits and
+# inside its own 30-second quote refresh, so nothing is wasted.
+CACHE_SECONDS = 15
 
 # The live URL is rate-limited only by the same shared-egress envelope as
 # every other request, so the retry budget is short and capped: a flaky
@@ -114,8 +114,7 @@ def _request_quote() -> dict:
     gold_per_10g = gold["price"] * 10 / _ounce
     silver_per_kg = silver["price"] * 1000 / _ounce
 
-    # USD/oz COMEX reference shown on the dashboard and in the Telegram
-    # message = INR/oz spot / USD/INR.
+    # Derive a USD/oz equivalent from the same INR/oz quote and its FX rate.
     fx = gold["exchangeRate"]
     gold_usd = gold["price"] / fx
     silver_usd = silver["price"] / fx
@@ -241,10 +240,14 @@ if __name__ == "__main__":
     quote = fetch_mcx()
     if not quote:
         raise SystemExit("Market data unavailable")
-    print(f"GOLD  {quote['gold']['price']:,.2f} Rs per 10 g")
-    print(f"SILVER {quote['silver']['price']:,.2f} Rs per kg")
-    print(f"USD/INR {quote['fx']:.4f}")
-    print(
-        f"COMEX gold {quote['spot']['XAU']:,.2f} USD/oz, "
-        f"silver {quote['spot']['XAG']:,.2f} USD/oz"
+    log.info(
+        "GOLD %.2f Rs per 10 g, SILVER %.2f Rs per kg, USD/INR %.4f",
+        quote['gold']['price'],
+        quote['silver']['price'],
+        quote['fx'],
+    )
+    log.info(
+        "Implied USD/oz: gold %.2f, silver %.2f",
+        quote['spot']['XAU'],
+        quote['spot']['XAG'],
     )

@@ -190,7 +190,7 @@ function onRangeChange(range) {
         <div>
           <p class="dashboard-eyebrow">LIVE GOLD &amp; SILVER PRICES</p>
           <h1>Gold and silver prices in India</h1>
-          <p class="dashboard-lede">Live spot gold and silver in rupees, with COMEX reference and USD/INR. All times are IST.</p>
+          <p class="dashboard-lede">Live gold and silver spot in rupees. USD/oz equivalents are derived from the INR quotes and USD/INR rate. All times are IST.</p>
         </div>
         <div class="feed-summary" :class="{ 'feed-summary-stale': !feedLive }">
           <span class="feed-light" aria-hidden="true"></span>
@@ -247,7 +247,7 @@ function onRangeChange(range) {
           </p>
           <div class="quote-details">
             <span>{{ gold ? `${money(gold.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
-            <span>{{ gold?.usd_per_oz ? `COMEX $${Number(gold.usd_per_oz).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / oz` : 'COMEX - / oz' }}</span>
+            <span>{{ gold?.usd_per_oz ? `Implied USD/oz $${Number(gold.usd_per_oz).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'Implied USD/oz -' }}</span>
           </div>
           <div class="quote-change" :class="changeClass(gold)">
             <span>Change today</span>
@@ -271,7 +271,7 @@ function onRangeChange(range) {
           </p>
           <div class="quote-details">
             <span>{{ silver ? `${money(silver.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
-            <span>{{ silver?.usd_per_oz ? `COMEX $${Number(silver.usd_per_oz).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / oz` : 'COMEX - / oz' }}</span>
+            <span>{{ silver?.usd_per_oz ? `Implied USD/oz $${Number(silver.usd_per_oz).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'Implied USD/oz -' }}</span>
           </div>
           <div class="quote-change" :class="changeClass(silver)">
             <span>Change today</span>
@@ -597,11 +597,6 @@ function onRangeChange(range) {
 .history-empty { min-height: 290px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 24px; color: var(--mute); text-align: center; }
 .history-empty strong { color: var(--ink-2); font-size: 13px; }
 .history-empty span { max-width: 380px; font-size: 12px; }
-
-.chart-legends { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 8px 0; color: var(--mute); font-size: 11px; }
-.legend-row { display: inline-flex; align-items: center; gap: 6px; }
-.legend-swatch { width: 13px; height: 3px; border-radius: 2px; }
-.legend-dashed { border-top-style: dashed; }
 
 .chart-data { margin: 0 17px 15px; color: var(--ink-2); font-size: 11px; }
 .chart-data summary { padding: 8px 0; cursor: pointer; font-weight: 650; }

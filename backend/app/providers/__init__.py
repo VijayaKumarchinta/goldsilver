@@ -6,7 +6,7 @@ A provider must expose ``fetch_mcx() -> dict | None`` and return one quote::
         "gold": {"price": <INR per 10 g>, "expiry": None},
         "silver": {"price": <INR per kg>, "expiry": None},
         "fx": <USD/INR>,
-        "spot": {"XAU": <gold USD/oz>, "XAG": <silver USD/oz>},
+        "spot": {"XAU": <implied gold USD/oz>, "XAG": <implied silver USD/oz>},
         "provider": "<provider id>",
         "fetched_at": <aware datetime of the reading>,
         "cached": <True when the provider is replaying its last good quote>,
@@ -16,11 +16,9 @@ A provider must expose ``fetch_mcx() -> dict | None`` and return one quote::
 is logged, so the loop in ``market_data._live_quote`` keeps trying the next
 source instead of taking the process down.
 
-/MCX quote contract/: ``gold.price`` and ``silver.price`` are INR per the
-exchange unit for that metal (gold per 10 g, silver per kg). A provider that
-only returns COMEX USD/oz spot does not satisfy this contract, even when it
-also returns USD/INR, because ``market_data._live_quote`` validates the INR
-quote against the converted COMEX reference before it accepts the reading.
+/quote contract/: ``gold.price`` and ``silver.price`` are INR per the app's
+display unit (gold per 10 g, silver per kg). The ``spot`` USD/oz values are
+derived equivalents for display; the INR prices are the source values.
 
 The live URL is ``https://api.gold-api.com/price/{symbol}/{currency}``.
 The app asks for XAU and XAG in INR, so the rupee-level fields are global

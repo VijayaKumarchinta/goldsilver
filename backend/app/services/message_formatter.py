@@ -178,9 +178,15 @@ def message_safe_snapshot(snapshot: dict) -> bool:
 
 def _market_state_text(snapshot: dict) -> str:
     """Human-readable "market open" / "market closed" so the dashboard and the
-    Telegram indicator never stop talking past its own, or other transport's, hours.
+    Telegram indicator describe the same market hours.
+
+    ``open`` means the global spot market is currently open. ``closed`` means it
+    is currently closed. The message uses the same market-hours decision the
+    dashboard and the market-boundary jobs already use, so a live quote during the
+    spot week's daily break or weekend stall is not labelled open.
     """
-    return "open" if (snapshot.get("market_open") and snapshot.get("live") or (snapshot.get("market_open") and snapshot.get("live"))) else "closed"
+
+    return "open" if snapshot.get("market_open") else "closed"
 
 
 
@@ -212,9 +218,11 @@ def format_price_message(snapshot: dict, event_label: str) -> str:
 
 
 
-    labels = {
+    message_templates = {
 
         "periodic_update": "Gold & Silver Update",
+
+        "market_state": "Market state",
 
         "hourly_update": "Gold & Silver Update",
 
@@ -228,7 +236,11 @@ def format_price_message(snapshot: dict, event_label: str) -> str:
 
     }
 
-    title = labels.get(event_label, "Gold & Silver Update")
+    market_state = _market_state_text(snapshot)
+
+    event_label_text = message_templates.get(event_label, "Gold & Silver Update")
+
+    title = event_label_text
 
     gold_10g = gold_gram * Decimal("10")
 
@@ -238,7 +250,7 @@ def format_price_message(snapshot: dict, event_label: str) -> str:
 
     # Telegram uses MarkdownV2, so literal punctuation is escaped here.
 
-    return _escape_markdown_v2(
+    message = (
 
         f"{title}\n\n"
 
@@ -248,19 +260,16 @@ def format_price_message(snapshot: dict, event_label: str) -> str:
 
         f"USD/INR: {_number(usd_inr)}\n"
 
-        f"Market state: {_market_state_text(snapshot)}"
-
-        + (
-
-            f"\nNext update at: {next_update}" if event_label in {
-
-                "periodic_update", "hourly_update", "hourly"
-
-            } else ""
-
-        )
+        f"{message_templates['market_state']}: {market_state}"
 
     )
+
+    if event_label in {"periodic_update", "hourly_update", "hourly"}:
+
+        message += f"\nNext update at: {next_update}"
+
+    return _escape_markdown_v2(message)
+
 
 
 

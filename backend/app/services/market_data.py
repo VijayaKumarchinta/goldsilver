@@ -22,12 +22,6 @@ _price_event = {"last": None, "last_at": None}
 _open_lock = threading.Lock()
 _open_cache = {"day": None, "values": {}}
 
-# A live quote whose INR price diverges from the converted COMEX reference by
-# more than this is corrupt, not a market move, and must not be stored.
-LIVE_RATIO_MIN = Decimal("0.5")
-LIVE_RATIO_MAX = Decimal("3.0")
-
-
 def _json_safe(obj):
     """Recursively convert Decimal (and other non-JSON types) to a JSON-safe Python type.
 
@@ -120,9 +114,9 @@ def _live_quote() -> dict | None:
     """One validated live quote, or ``None`` when the feed is unusable.
 
     gold_api is the only registered feeder: it returns both metals in INR plus
-    the USD/INR cross-rate and the COMEX reference in one call. A quote whose
-    FX rate, per-gram price or spot ratio is outside a sane band is rejected so
-    a corrupt payload can never be stored or shown as a price; the caller then
+    the USD/INR cross-rate. Its USD/oz value is derived from those same INR
+    prices, so it is a display equivalent, not an independent COMEX check.
+    Unusable FX rates or non-positive prices are rejected; the caller then
     falls back to the last saved snapshot with ``live: false``.
     """
     quote = fetch_mcx_provider()
@@ -166,29 +160,15 @@ def _live_quote() -> dict | None:
             return None
         if not spot_price.is_finite() or spot_price <= 0:
             log.warning(
-                "Live %s quote rejected: the quote carries no COMEX %s reference",
+                "Live %s quote rejected: no valid implied USD/oz value",
                 key,
-                spot_key,
-            )
-            return None
-        spot_gram = spot_price * fx / ounce
-        ratio = gram / spot_gram
-        if not (LIVE_RATIO_MIN <= ratio <= LIVE_RATIO_MAX):
-            log.warning(
-                "Live %s quote rejected: %.2fx away from the converted spot price",
-                key,
-                ratio,
             )
             return None
         metals[symbol] = {
-            # The live feed is global spot converted to INR (gold-api.com
-            # returns the spot price; the old TradingView path reported the
-            # MCX front-month contract). Keep the label honest so the chart
-            # family and any downstream message carry the right source.
             "inr_per_gram": gram,
             "source": f"{quote['provider']} - spot",
             "updated_at": quote["fetched_at"],
-            "spot_inr_per_10g": spot_gram * Decimal("10"),
+            "spot_inr_per_10g": gram * Decimal("10"),
             "usd_per_oz": Decimal(str(quote["spot"][spot_key])),
         }
     return {
@@ -432,59 +412,6 @@ def get_latest_snapshot() -> dict:
             "fx_source": fx_source,
             "snapshot_id": None,
             "feed": feed_health(),
-        }
-    finally:
-        conn.close()
-
-
-def get_open_close_delta(metal: str, family: str | None = None) -> dict:
-    """Open/close delta for a metal symbol (XAU or XAG).
-
-    Since the schema has no open_per_gram column, the open is taken
-    as the oldest reading of the day (or the latest reading as a
-    fallback), and the close is the latest reading.
-    """
-    conn = get_db()
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT m.inr_per_gram "
-            "FROM goldbot.metal_prices m "
-            "JOIN goldbot.price_snapshots s ON m.snapshot_id = s.id "
-            "WHERE m.symbol = %s "
-            + (f"AND {_FAMILY_SQL[family]} " if family else "")
-            + "ORDER BY s.captured_at DESC "
-            "LIMIT 1",
-            (metal,),
-        )
-        row = cur.fetchone()
-        if not row or row[0] is None:
-            return {"open": 0, "close": 0, "delta": 0, "delta_pct": 0}
-
-        close = Decimal(str(row[0]))
-        cur.execute(
-            "SELECT m.inr_per_gram "
-            "FROM goldbot.metal_prices m "
-            "JOIN goldbot.price_snapshots s ON m.snapshot_id = s.id "
-            "WHERE m.symbol = %s "
-            "AND DATE(s.captured_at AT TIME ZONE 'Asia/Kolkata') "
-            "= (NOW() AT TIME ZONE 'Asia/Kolkata')::date "
-            + (f"AND {_FAMILY_SQL[family]} " if family else "")
-            + "ORDER BY s.captured_at ASC "
-            "LIMIT 1",
-            (metal,),
-        )
-        row_open = cur.fetchone()
-        open_ = (
-            Decimal(str(row_open[0])) if row_open and row_open[0] is not None else close
-        )
-        delta = close - open_
-        delta_pct = (delta / open_ * Decimal("100")) if open_ != 0 else Decimal("0")
-        return {
-            "open": float(open_),
-            "close": float(close),
-            "delta": float(delta),
-            "delta_pct": float(delta_pct),
         }
     finally:
         conn.close()

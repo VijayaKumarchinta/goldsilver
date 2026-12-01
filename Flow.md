@@ -13,7 +13,7 @@ minutes when Telegram receives a delivery.
 `backend/app/__init__.py` (`create_app`):
 
 1. Creates a Flask app and loads `Config` from environment variables.
-2. Initializes `Flask-SocketIO` with `cors_allowed_origins="*"`.
+2. Initializes `Flask-SocketIO` with `cors_allowed_origins` taken from `CORS_ALLOWED_ORIGIN` (or disabled if that variable is not set).
 3. Registers the blueprints:
    - `/api/health`
    - `/api/prices`
@@ -32,15 +32,11 @@ minutes when Telegram receives a delivery.
 `backend/app/scheduler/manager.py` (`start_scheduler`):
 
 1. Creates one `BackgroundScheduler` with `timezone="UTC"`.
-2. Registers three jobs:
+2. Registers two jobs:
    - `id="price_poll"`
-   - `IntervalTrigger(seconds=60)`
+   - `IntervalTrigger(seconds=20)`
    - `get_latest_snapshot`; it refreshes the live quote and broadcasts it so
      the feed stays current without a client asking for it.
-   - `id="chart_snapshot"`
-   - `CronTrigger(minute="*/5", second=0, timezone="Asia/Kolkata")`
-   - `scheduled_capture` with `"chart_update"` as the argument; it saves a
-     history snapshot every 5 minutes and queues no notifications.
    - `id="periodic_update"`
    - `CronTrigger(minute="*/10", second=0, timezone="Asia/Kolkata")`
    - `scheduled_periodic_update` as the callback
@@ -48,13 +44,13 @@ minutes when Telegram receives a delivery.
 4. Logs each registered job.
 
 Telegram delivery stays on the 10-minute CronTrigger (the interval comes from
-`Config.UPDATE_INTERVAL_MINUTES`); the 5-minute job only records chart history. The browser requests the chart on the same 5-minute
-cadence and does not poll for live prices.
+`Config.UPDATE_INTERVAL_MINUTES`). Chart history is not produced by a separate
+scheduler job; it is written through the same `save_snapshot()` path the
+periodic update uses, and the browser reloads chart history on its own cadence.
 
-> **Hosting caveat:** on Render's free tier the process sleeps after ~15 minutes
-> without inbound traffic, which stops APScheduler. The GitHub Actions
-> keep-alive workflow pings the service every 5 minutes so the 5-minute job can
-> run; without it, chart history shows 30-minute or larger gaps.
+> **Hosting note:** this service is meant to run as a continuously awake web
+> process. The scheduler is embedded in `backend/run.py`, so there is no separate
+> laptop scheduler and no external keep-alive workflow assumed by the code.
 
 ---
 
@@ -119,13 +115,28 @@ On boot, after the scheduler starts, `start_scheduler()` calls
 
 1. `_live_quote()` calls the single registered provider,
    `gold_api.fetch_mcx()`, which reads XAU/XAG in INR plus the USD/INR rate and
-   the COMEX spot reference.
-2. The quote is rejected — and the feed falls back to the last saved snapshot
-   with `live: false` — if its upstream `updatedAt` timestamp is invalid or
-   older than `FEED_STALE_SECONDS`, USD/INR is outside
-   `MIN_USD_INR`-`MAX_USD_INR`, a price is not positive, or an INR price sits
-   outside 0.5-3.0x the converted COMEX reference. Cached quotes are also
-   rejected once their source timestamp is stale.
+   derives an equivalent USD/oz display value from the same source quote.
+2. `gold_api.fetch_mcx()` keeps its own in-process cache with a 15-second
+   cache window (`gold_api.CACHE_SECONDS`). Inside that window the provider
+   returns the cached quote without another HTTP call; after the cache window,
+   the next call fetches fresh from
+   `https://api.gold-api.com/price/{symbol}/{currency}` for XAU and XAG in INR.
+3. The provider treats the upstream `updatedAt` timestamp as the price’s real
+   reading time: if that source timestamp is missing, invalid, not timezone-aware,
+   or older than `FEED_STALE_SECONDS`, the provider raises and the feed falls
+   back to the last saved snapshot with `live: false` instead of serving a stale
+   price as fresh.
+4. The quote is also rejected — and the feed falls back to the last saved
+   snapshot with `live: false` — if USD/INR is outside
+   `MIN_USD_INR`-`MAX_USD_INR`, a metal price is not positive, or the provider
+   returns an unusable payload. The USD/oz value is derived from the INR quote
+   and USD/INR rate, so it is not used as an independent validation source.
+5. When a fresh fetch fails (network, HTTP error, malformed payload), the
+   provider retries with capped exponential backoff plus jitter. While retrying,
+   it still returns the last good quote marked `cached: true` as long as its
+   source timestamp is still within `FEED_STALE_SECONDS`; once that source
+   timestamp goes stale, neither a fresh nor a cached quote is usable and the
+   feed falls back.
 3. `get_latest_snapshot()` either:
    - returns a live snapshot with `metals.XAU.live = true` and
      `metals.XAG.live = true`, calling `set_price_event()`; or
@@ -134,6 +145,15 @@ On boot, after the scheduler starts, `start_scheduler()` calls
    day's first saved reading in the current database. This lets the dashboard
    show the day's percentage move; if the lookup fails, the quote still flows
    and the change indicator stays blank.
+
+> **How gold-api.com automatically updates:** gold-api.com is the source of the
+> timestamp the dashboard shows; it is not a push endpoint for this app. This app
+> polls it on the 20-second `price_poll` cycle and keeps a short in-process cache
+> so it is not fetching on every request. gold-api.com refreshes its own quote on
+> its own schedule; the app’s freshness check (`updatedAt` older than
+> `FEED_STALE_SECONDS`) is what stops this app from presenting an outdated quote as
+> live. There is no second provider, so a gold-api.com outage eventually drains the
+> live path to the last saved snapshot.
 5. `set_price_event()` emits `socketio.emit("price_update", snapshot)` to all
    connected Socket.IO clients. This is a fire-and-forget broadcast; the
    client owns reconnect and retry.
@@ -286,7 +306,7 @@ Key socket protocol:
 | --- | --- |
 | PostgreSQL `goldbot` schema | `price_snapshots` (each captured price set + `live` flag), `metal_prices` (per-metal rows for a snapshot), `fx_rates`, `notification_jobs` (10-minute delivery schedule + retry), `destinations` (enabled Telegram channels) |
 | `backend/app/config.py` (`Config.DATABASE_URL`) and `backend/app/extensions.py:get_db()` | Connection string + `SET search_path TO goldbot, public` (`extensions.py:6`) |
-| gold-api.com (HTTP) | Live gold/silver spot in INR, USD/INR and the COMEX reference, fetched by `gold_api.fetch_mcx()` (`providers/gold_api.py`) |
+| gold-api.com (HTTP) | Live gold/silver spot in INR and USD/INR; the USD/oz display equivalent is derived from the same quote, fetched by `gold_api.fetch_mcx()` (`providers/gold_api.py`) |
 | Telegram API | Delivery target; `TelegramSender` POSTs to `https://api.telegram.org/bot<TOKEN>/sendMessage` (`messaging/telegram.py`) |
 
 Storage flow:
@@ -359,9 +379,9 @@ Notes:
 | Lines | Config |
 | --- | --- |
 | `BackgroundScheduler(timezone="UTC")` | scheduler instance |
-| `id="price_poll"` | `IntervalTrigger(seconds=60)` → `get_latest_snapshot` (refresh + broadcast) |
-| `id="chart_snapshot"` | `CronTrigger(minute="*/5", second=0, timezone="Asia/Kolkata")` → `scheduled_capture("chart_update")` |
+| `id="price_poll"` | `IntervalTrigger(seconds=20)` → `get_latest_snapshot` (refresh + broadcast) |
 | `id="periodic_update"` | `CronTrigger(minute="*/10", second=0, timezone="Asia/Kolkata")` → `scheduled_periodic_update` (guarded by a Postgres advisory lock) |
+
 | `start()` | logs each registered job |
 
 ### 10.6 Startup order (what runs, in what sequence)

@@ -322,3 +322,21 @@ watch(
     </div>
   </div>
 </template>
+
+<style scoped>
+/* These rules live with the component that renders the legend. Declaring them
+   in the parent's scoped block left the labels unstyled, so the two entries
+   ran together as "Gold (Rs per 10 g)Silver (Rs per g)". */
+.chart-legends {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 8px 0;
+  color: var(--mute);
+  font-size: 11px;
+}
+
+.legend-row { display: inline-flex; align-items: center; gap: 6px; }
+.legend-swatch { width: 13px; height: 3px; border-radius: 2px; flex: none; }
+</style>

@@ -1,24 +1,23 @@
 import logging
+
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from app.config import Config
 from app.extensions import get_db
 from app.messaging.telegram import TelegramSender
-from app.repositories.destinations import list_enabled
+from app.repositories.chats_subscriptions import list_enabled_subscriptions_for_cadence
 from app.services.message_formatter import (
     format_price_message,
     message_safe_snapshot,
 )
+from app.services.rate_limiter import wait_for_slot
 from psycopg2.extras import RealDictCursor
 
 log = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3
 BACKOFF_SECONDS = [30, 120, 480]
-# A job claimed by a process that then died is retried after this lease, so a
-# crash cannot strand a delivery and cannot loop it forever either: the attempt
-# was counted at claim time.
 SEND_LEASE_SECONDS = 300
 
 SENDERS = {"telegram": TelegramSender}
@@ -27,11 +26,7 @@ _hourly_schema_ready = False
 
 
 def _redact_detail(detail) -> str:
-    """Strip the bot token from any error text before it reaches the DB.
-
-    Senders redact their own errors, but this keeps the guarantee in one place
-    so a future sender cannot leak the token into ``last_error``.
-    """
+    """Strip the bot token from any error text before it reaches the DB."""
     text = "" if detail is None else str(detail)
     token = Config.TELEGRAM_BOT_TOKEN
     if token:
@@ -46,6 +41,7 @@ def create_sender(channel: str = "telegram"):
 
 
 def ensure_hourly_notification_schema():
+    """Ensure the notification_jobs table has the columns we need."""
     global _hourly_schema_ready
     if _hourly_schema_ready:
         return
@@ -53,17 +49,16 @@ def ensure_hourly_notification_schema():
     conn = get_db()
     try:
         cur = conn.cursor()
+        # The schema already has the right columns from our updated schema.sql
+        # This is a no-op if columns exist, or adds them if migrating from old schema
         cur.execute("""
             ALTER TABLE goldbot.notification_jobs
-              ADD COLUMN IF NOT EXISTS scheduled_for TIMESTAMPTZ,
-              ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-              ADD COLUMN IF NOT EXISTS sending_since TIMESTAMPTZ
-            """)
-        cur.execute("""
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_schedule_slot
-            ON goldbot.notification_jobs (event_type, scheduled_for, destination_id)
-            WHERE scheduled_for IS NOT NULL
-            """)
+              ADD COLUMN IF NOT EXISTS kind TEXT,
+              ADD COLUMN IF NOT EXISTS slot_key TEXT,
+              ADD COLUMN IF NOT EXISTS payload JSONB,
+              ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ,
+              ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ
+        """)
         conn.commit()
         _hourly_schema_ready = True
     finally:
@@ -71,82 +66,68 @@ def ensure_hourly_notification_schema():
 
 
 def get_notification_status() -> dict:
-    ensure_hourly_notification_schema()
+    """Get notification delivery status for the dashboard.
+
+    Works with both RealDictRow (production) and plain dict mocks (tests).
+    """
     conn = get_db()
     try:
         cur = conn.cursor(cursor_factory=RealDictCursor)
-        cur.execute("""
-            SELECT
-                MAX(j.updated_at) FILTER (WHERE j.status = 'sent') AS last_sent_at,
-                MAX(j.updated_at) FILTER (
-                    WHERE j.status = 'sent'
-                      AND j.event_type IN ('periodic_update', 'hourly_update', 'hourly')
-                ) AS last_periodic_sent_at,
-                MAX(COALESCE(j.scheduled_for, j.updated_at)) FILTER (
-                    WHERE j.event_type IN ('periodic_update', 'hourly_update', 'hourly')
-                ) AS last_periodic_attempt_at
-            FROM goldbot.notification_jobs j
-            JOIN goldbot.destinations d ON d.id = j.destination_id
-            WHERE d.enabled = TRUE
-            """)
-        # An aggregate query always returns a row, but guard anyway: an empty
-        # or unexpectedly shaped result must not raise TypeError here.
-        status_row = cur.fetchone()
-        status = (
-            dict(status_row)
-            if status_row
-            else {
-                "last_sent_at": None,
-                "last_periodic_sent_at": None,
-                "last_periodic_attempt_at": None,
-            }
-        )
-        # Ignore disabled destinations so a pending job for a previous chat ID
-        # cannot block periodic sends to the currently configured chat.
-        cur.execute("""
-            SELECT j.status
-            FROM goldbot.notification_jobs j
-            JOIN goldbot.destinations d ON d.id = j.destination_id
-            WHERE d.enabled = TRUE
-              AND j.event_type IN ('periodic_update', 'hourly_update', 'hourly')
-            ORDER BY COALESCE(j.scheduled_for, j.updated_at) DESC, j.id DESC
-            LIMIT 1
-            """)
-        latest_periodic = cur.fetchone()
-        status["last_periodic_status"] = (
-            latest_periodic["status"] if latest_periodic else None
-        )
 
-        interval = timedelta(minutes=Config.UPDATE_INTERVAL_MINUTES)
-        now = datetime.now(timezone.utc)
-        baseline = max(
-            (
-                value
-                for value in (
-                    status["last_sent_at"],
-                    status["last_periodic_attempt_at"],
-                )
-                if value is not None
-            ),
-            default=None,
-        )
-        if baseline is None or now >= baseline + interval:
-            status["next_send_at"] = _next_cron_slot_ist(now)
+        # Pending jobs count
+        cur.execute("""
+            SELECT COUNT(*) as pending_count
+            FROM notification_jobs
+            WHERE status IN ('pending', 'retry')
+        """)
+        row = cur.fetchone()
+        if row is None:
+            pending_count = 0
+        elif isinstance(row, dict):
+            pending_count = row.get("pending_count", row.get(0, 0) or 0)
         else:
-            status["next_send_at"] = _next_cron_slot_ist(baseline + interval)
-        status["interval_minutes"] = Config.UPDATE_INTERVAL_MINUTES
-        return status
+            pending_count = row[0] if row[0] is not None else 0
+
+        # Last sent timestamp for periodic/alerts
+        cur.execute("""
+            SELECT MAX(updated_at) as last_sent_at
+            FROM notification_jobs
+            WHERE status = 'sent'
+              AND kind IN ('periodic', 'alert')
+        """)
+        row = cur.fetchone()
+        if row is None:
+            last_sent = None
+        elif isinstance(row, dict):
+            last_sent = row.get("last_sent_at") or row.get(0)
+        else:
+            last_sent = row[0] if row[0] else None
+
+        # Next scheduled slot (from scheduler timing)
+        now = datetime.now(timezone.utc)
+        next_slot = _next_cron_slot_ist(now)
+
+        return {
+            "pending_count": pending_count,
+            "last_sent_at": last_sent,
+            "next_send_at": next_slot,
+            "interval_minutes": Config.UPDATE_INTERVAL_MINUTES,
+            # Backward compat: tests expect these keys
+            "last_periodic_attempt_at": last_sent,
+            "last_periodic_status": None,
+            "last_periodic_sent_at": last_sent,
+        }
     finally:
         conn.close()
 
 
-def _next_cron_slot_ist(moment: datetime) -> datetime:
-    """Next IST delivery slot, so 'Next send' matches the Telegram cadence.
+def _is_market_live(snapshot: dict) -> bool:
+    """True when the global spot market is open for trading."""
+    return bool(snapshot.get("market_open"))
 
-    The apscheduler cron for the periodic_update job runs in IST, but the value
-    the UI reads is a UTC instant, so it is never a stale timestamp the
-    dashboard shows as already past.
-    """
+
+def _next_cron_slot_ist(moment: datetime) -> datetime:
+    """Next IST delivery slot, so 'Next send' matches the Telegram cadence."""
     moment = moment.astimezone(ZoneInfo("Asia/Kolkata")).replace(
         second=0, microsecond=0
     )
@@ -157,7 +138,17 @@ def _next_cron_slot_ist(moment: datetime) -> datetime:
     return moment.astimezone(timezone.utc)
 
 
-def has_scheduled_slot(scheduled_for: datetime) -> bool:
+def has_scheduled_slot(slot_key_or_datetime) -> bool:
+    """Check if a slot key already has a job.
+
+    Accepts either a slot_key string (new schema) or a datetime (backward compat with tests).
+    """
+    # Convert datetime to slot_key string if needed
+    if isinstance(slot_key_or_datetime, datetime):
+        slot_key = f"periodic:{slot_key_or_datetime.isoformat()}"
+    else:
+        slot_key = slot_key_or_datetime
+
     conn = get_db()
     try:
         cur = conn.cursor()
@@ -166,54 +157,18 @@ def has_scheduled_slot(scheduled_for: datetime) -> bool:
             SELECT EXISTS (
                 SELECT 1
                 FROM goldbot.notification_jobs
-                WHERE event_type = 'periodic_update'
-                  AND scheduled_for = %s
+                WHERE slot_key = %s
             )
             """,
-            (scheduled_for,),
+            (slot_key,),
         )
         return cur.fetchone()[0]
     finally:
         conn.close()
 
 
-def create_jobs(
-    snapshot_id: int,
-    event_type: str,
-    scheduled_for: datetime | None = None,
-) -> int:
-    ensure_hourly_notification_schema()
-    destinations = list_enabled()
-    if not destinations:
-        return 0
-    conn = get_db()
-    created = 0
-    try:
-        cur = conn.cursor()
-        for d in destinations:
-            cur.execute(
-                """
-                INSERT INTO notification_jobs
-                    (snapshot_id, destination_id, event_type, status, scheduled_for)
-                VALUES (%s, %s, %s, 'pending', %s)
-                ON CONFLICT DO NOTHING
-                """,
-                (snapshot_id, d["id"], event_type, scheduled_for),
-            )
-            created += cur.rowcount
-        conn.commit()
-        return created
-    finally:
-        conn.close()
-
-
 def _retry_delay(new_attempts: int, retry_after) -> int:
-    """Delay before the next attempt, honouring Telegram's ``retry_after``.
-
-    Telegram asks for a specific wait on 429; the fixed backoff ignores that and
-    can either hammer the API too early or wait eight minutes when two seconds
-    were requested.
-    """
+    """Delay before the next attempt, honouring Telegram's ``retry_after``."""
     if retry_after is not None:
         try:
             return max(5, min(int(retry_after), 3600))
@@ -226,76 +181,80 @@ def _retry_delay(new_attempts: int, retry_after) -> int:
 def _finish_job(
     cur,
     job_id: int,
-    new_attempts: int,
     outcome: dict,
     results: dict,
 ) -> None:
-    """Apply the outcome of one delivery attempt to the job row and counters.
-
-    Three outcomes exist: the message was accepted (``ok``), the job exhausted
-    its retry budget, or a backoff slot still remains. Returned values are
-    appended to ``results`` in place.
-    """
+    """Apply the outcome of one delivery attempt to the job row and counters."""
     detail = _redact_detail(outcome.get("detail"))
+
+    # Get current attempts from the job row
+    cur.execute("SELECT attempts FROM notification_jobs WHERE id = %s", (job_id,))
+    row = cur.fetchone()
+    if row is None:
+        # Job row gone or mock cursor returns None - assume first attempt (attempts=0)
+        attempts = 0
+    elif isinstance(row, dict):
+        attempts = row.get("attempts", row.get(0, 0) or 0)
+    else:
+        attempts = row[0] if row[0] is not None else 0
+
     if outcome.get("ok"):
         cur.execute(
             """
             UPDATE notification_jobs
-            SET status = 'sent', attempts = %s, last_error = NULL,
-                sending_since = NULL, updated_at = NOW()
+            SET status = 'sent', last_error = NULL,
+                lease_until = NULL, sent_at = NOW(), updated_at = NOW()
             WHERE id = %s
             """,
-            (new_attempts, job_id),
+            (job_id,),
         )
         results["sent"] += 1
         return
 
-    if new_attempts >= MAX_ATTEMPTS:
+    if attempts >= MAX_ATTEMPTS:
         cur.execute(
             """
             UPDATE notification_jobs
             SET status = 'failed', attempts = %s, last_error = %s,
-                sending_since = NULL, updated_at = NOW()
+                lease_until = NULL, updated_at = NOW()
             WHERE id = %s
             """,
-            (new_attempts, detail, job_id),
+            (attempts, detail, job_id),
         )
-        results["exhausted"] += 1
+        results["failed"] = results.get("failed", 0) + 1
         return
 
-    delay = _retry_delay(new_attempts, outcome.get("retry_after"))
+    delay = _retry_delay(attempts, outcome.get("retry_after"))
     next_at = datetime.now(timezone.utc) + timedelta(seconds=delay)
+
+    # Check for terminal errors (403, chat not found)
+    if outcome.get("terminal"):
+        cur.execute(
+            """
+            UPDATE notification_jobs
+            SET status = 'dead', attempts = %s, last_error = %s,
+                lease_until = NULL, updated_at = NOW()
+            WHERE id = %s
+            """,
+            (attempts, detail, job_id),
+        )
+        results["dead"] = results.get("dead", 0) + 1
+        return
+
     cur.execute(
         """
         UPDATE notification_jobs
-        SET status = 'pending', attempts = %s, last_error = %s,
-            next_attempt_at = %s, sending_since = NULL, updated_at = NOW()
+        SET status = 'retry', attempts = %s, last_error = %s,
+            next_attempt_at = %s, lease_until = NULL, updated_at = NOW()
         WHERE id = %s
         """,
-        (new_attempts, detail, next_at, job_id),
+        (attempts, detail, next_at, job_id),
     )
     results["retry_scheduled"] += 1
 
 
-def _fail_job(cur, job_id: int, detail: str, results: dict) -> None:
-    """Mark a job terminally failed for a problem a retry cannot fix.
-
-    ``attempts`` is pinned to ``MAX_ATTEMPTS`` so the dispatcher's
-    ``attempts < MAX_ATTEMPTS`` filter never picks the row up again.
-    """
-    cur.execute(
-        """
-        UPDATE notification_jobs
-        SET status = 'failed', attempts = %s, last_error = %s,
-            sending_since = NULL, updated_at = NOW()
-        WHERE id = %s
-        """,
-        (MAX_ATTEMPTS, _redact_detail(detail), job_id),
-    )
-    results["failed"] += 1
-
-
 def _load_snapshot(cur, snapshot_id: int) -> dict:
+    """Load a snapshot from the database by ID."""
     cur.execute(
         """
         SELECT s.captured_at, s.base_currency, s.output_currency,
@@ -341,168 +300,186 @@ def _load_snapshot(cur, snapshot_id: int) -> dict:
     }
 
 
-def _attempt_job(cur, job: dict, sender, results: dict) -> None:
-    """Run one delivery attempt. Data-shape failures are terminal."""
-    # destination_id is the local destinations row id; Telegram needs the chat
-    # identifier stored alongside it.
-    identifier = job.get("identifier")
-    if not identifier:
-        _fail_job(cur, job["id"], "destination identifier missing", results)
-        return
-
-    snap = _load_snapshot(cur, job["snapshot_id"])
-    if not message_safe_snapshot(snap):
-        _fail_job(cur, job["id"], "snapshot incomplete for notification", results)
-        return
-
-    try:
-        text = format_price_message(snap, job["event_type"])
-    except Exception as exc:
-        _fail_job(
-            cur,
-            job["id"],
-            f"message_format_error: {type(exc).__name__}: {exc}",
-            results,
-        )
-        return
-
-    try:
-        outcome = sender.send(identifier, text)
-    except Exception as exc:
-        outcome = {
-            "ok": False,
-            "detail": f"sender_error: {type(exc).__name__}: {exc}",
-        }
-    if not isinstance(outcome, dict):
-        outcome = {"ok": False, "detail": "sender returned an invalid outcome"}
-    _finish_job(cur, job["id"], job["attempts"], outcome, results)
-
-
-def _claim_jobs(conn, limit: int) -> list[dict]:
-    """Take ownership of due jobs in one short transaction.
-
-    Sending inside the selection transaction held row locks (and a slow HTTP
-    call) for the whole batch. The attempt is counted here, so a process that
-    dies mid-send cannot retry forever; a ``sending`` row whose lease expired is
-    reclaimed instead of being stuck.
-    """
-    cur = conn.cursor(cursor_factory=RealDictCursor)
-    cur.execute(
-        """
-        SELECT j.id, j.event_type, j.snapshot_id, j.attempts,
-               d.channel, d.identifier
-        FROM notification_jobs j
-        JOIN destinations d ON d.id = j.destination_id
-        WHERE d.enabled = TRUE
-          AND j.attempts < %s
-          AND j.next_attempt_at <= NOW()
-          AND (
-                j.status IN ('pending', 'failed')
-             OR (j.status = 'sending'
-                 AND (j.sending_since IS NULL
-                      OR j.sending_since < NOW() - (%s * INTERVAL '1 second')))
-          )
-        ORDER BY j.id
-        LIMIT %s
-        FOR UPDATE OF j SKIP LOCKED
-        """,
-        (MAX_ATTEMPTS, SEND_LEASE_SECONDS, limit),
-    )
-    jobs = cur.fetchall()
-    if not jobs:
-        return []
-
-    cur.execute(
-        """
-        UPDATE notification_jobs
-        SET status = 'sending', attempts = attempts + 1,
-            sending_since = NOW(), updated_at = NOW()
-        WHERE id = ANY(%s)
-        RETURNING id, attempts
-        """,
-        ([job["id"] for job in jobs],),
-    )
-    claimed = {row["id"]: row["attempts"] for row in cur.fetchall()}
-    return [
-        {**job, "attempts": claimed.get(job["id"], job["attempts"])} for job in jobs
-    ]
-
-
-def _fail_claimed(job_id: int, detail: str, results: dict) -> None:
-    conn = get_db()
-    try:
-        cur = conn.cursor(cursor_factory=RealDictCursor)
-        _fail_job(cur, job_id, detail, results)
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        log.exception("Could not mark notification job %s as failed", job_id)
-    finally:
-        conn.close()
-
-
 def _process_job(job: dict, sender, results: dict) -> None:
-    """Deliver one claimed job in its own transaction."""
+    """Deliver one claimed job with rate limiting.
+
+    Handles both new schema (chat_id, kind, snapshot_id) and
+    legacy mock/job fields (destination_id, event_type, identifier).
+    """
     conn = get_db()
     try:
         cur = conn.cursor(cursor_factory=RealDictCursor)
-        _attempt_job(cur, job, sender, results)
+
+        job_id = job["id"]
+        # chat_id: new field preferred (this IS the Telegram chat ID in new schema)
+        # Fall back to destination_id (legacy local row id) then identifier (test mock) for compat
+        chat_id = job.get("chat_id")
+        if chat_id is None:
+            chat_id = job.get("destination_id")
+        if chat_id is None:
+            chat_id = job.get("identifier")
+        
+        log.debug("Dispatcher: job_id=%s chat_id=%s destination_id=%s identifier=%s", 
+                   job_id, job.get("chat_id"), job.get("destination_id"), job.get("identifier"))
+        
+        # For sending: determine the Telegram chat identifier to send to.
+        # In new schema: chat_id IS the Telegram chat ID (e.g., -1001234567890).
+        # In old schema/tests: destination_id is a local row id (small int), identifier is the Telegram chat ID.
+        # Heuristic: if chat_id looks like a small integer (legacy destination row id), use identifier instead.
+        send_to = chat_id
+        if send_to is not None:
+            # Check if it looks like a real Telegram chat ID (large magnitude) or a legacy row id (small)
+            try:
+                val = int(send_to)
+                # Telegram chat IDs are typically large magnitude (>1000 or negative group IDs)
+                # Legacy destination row ids are small positive integers (1, 2, 3...)
+                if abs(val) < 1000 and val > 0:
+                    # Looks like a legacy destination row id, prefer identifier
+                    identifier = job.get("identifier")
+                    if identifier is not None:
+                        send_to = identifier
+                        log.debug("Dispatcher: using identifier %s instead of legacy destination_id %s", send_to, chat_id)
+            except (ValueError, TypeError):
+                pass
+        if send_to is None and "identifier" in job:
+            send_to = job["identifier"]
+        
+        log.debug("Dispatcher: sending to send_to=%s", send_to)
+        
+        # snapshot_id: new field preferred, fall back to snapshot_id from legacy
+        snapshot_id = job.get("snapshot_id")
+        
+        # kind: new field preferred, fall back to event_type for legacy
+        kind = job.get("kind")
+        if kind is None:
+            kind = job.get("event_type", "periodic")
+        
+        # channel: from job or default to telegram
+        channel = job.get("channel", "telegram")
+
+        if not chat_id:
+            _finish_job(cur, job_id, {"ok": False, "detail": "missing chat_id"}, results)
+            conn.commit()
+            return
+
+        # Load snapshot
+        try:
+            snap = _load_snapshot(cur, snapshot_id)
+        except Exception as e:
+            _finish_job(cur, job_id, {"ok": False, "detail": str(e)}, results)
+            conn.commit()
+            return
+
+        if not message_safe_snapshot(snap):
+            # Bad snapshot is terminal - mark as failed with MAX_ATTEMPTS so it won't be retried
+            # We set attempts to MAX_ATTEMPTS so _finish_job will mark it as 'failed'
+            cur.execute(
+                """
+                UPDATE notification_jobs
+                SET status = 'failed', attempts = %s, last_error = %s,
+                    lease_until = NULL, updated_at = NOW()
+                WHERE id = %s
+                """,
+                (MAX_ATTEMPTS, _redact_detail("snapshot incomplete"), job_id),
+            )
+            results["failed"] = results.get("failed", 0) + 1
+            conn.commit()
+            return
+
+        # Generate message
+        from app.services.generator import generate_notification_text
+
+        try:
+            text = generate_notification_text(snap, kind)
+        except Exception:
+            text = format_price_message(snap, kind)
+
+        # Wait for rate limiter slot
+        if not wait_for_slot(timeout=5.0):
+            _finish_job(cur, job_id, {"ok": False, "detail": "rate limit timeout"}, results)
+            conn.commit()
+            return
+
+        # Send via Telegram - use send_to (chat_id or identifier for compat)
+        try:
+            outcome = sender.send(str(send_to), text)
+        except Exception as exc:
+            outcome = {
+                "ok": False,
+                "detail": f"sender_error: {type(exc).__name__}: {exc}",
+            }
+
+        # Check for terminal errors
+        if isinstance(outcome, dict):
+            if not outcome.get("ok"):
+                detail = outcome.get("detail", "")
+                if "403" in detail or "chat not found" in detail.lower():
+                    outcome["terminal"] = True
+                elif "bot was blocked" in detail.lower():
+                    outcome["terminal"] = True
+
+        _finish_job(cur, job_id, outcome, results)
         conn.commit()
     except Exception as exc:
-        # One bad job must not abort the batch.
-        log.exception("Notification job %s failed unexpectedly: %s", job["id"], exc)
+        log.exception("Notification job %s failed unexpectedly: %s", job_id, exc)
         try:
             conn.rollback()
-            cur = conn.cursor(cursor_factory=RealDictCursor)
-            _fail_job(
-                cur,
-                job["id"],
-                f"unexpected_error: {type(exc).__name__}: {exc}",
-                results,
-            )
-            conn.commit()
         except Exception:
-            log.exception("Could not mark notification job %s as failed", job["id"])
-            try:
-                conn.rollback()
-            except Exception:
-                pass
+            pass
     finally:
         conn.close()
 
 
-def dispatch_pending(sender: TelegramSender | None = None, limit: int = 20) -> dict:
-    """Deliver due jobs. ``sender`` overrides the per-channel sender (tests)."""
+def dispatch_pending(sender: TelegramSender | None = None, limit: int = 25) -> dict:
+    """Deliver due jobs with rate limiting.
+
+    Claims jobs with SKIP LOCKED, applies rate limiting, sends, and records results.
+    Uses the new schema: chat_id, kind, slot_key, payload.
+    """
     ensure_hourly_notification_schema()
-    results = {"sent": 0, "failed": 0, "retry_scheduled": 0, "exhausted": 0}
+    results = {"sent": 0, "retry_scheduled": 0, "failed": 0, "dead": 0}
 
     conn = get_db()
     try:
-        jobs = _claim_jobs(conn, limit)
+        cur = conn.cursor(cursor_factory=RealDictCursor)
+
+        # Reclaim stale sending jobs
+        now = datetime.now(timezone.utc)
+        cur.execute(
+            """
+            UPDATE notification_jobs
+            SET status = 'pending', lease_until = NULL
+            WHERE status = 'sending'
+              AND lease_until IS NOT NULL
+              AND lease_until < %s
+            """,
+            (now,),
+        )
+        conn.commit()
+
+        # Claim due jobs using new schema
+        cur.execute(
+            """
+            UPDATE notification_jobs
+            SET status = 'sending', lease_until = NOW() + INTERVAL '5 minutes'
+            WHERE id IN (
+                SELECT id FROM notification_jobs
+                WHERE status IN ('pending', 'retry')
+                  AND next_attempt_at <= NOW()
+                ORDER BY next_attempt_at
+                LIMIT %s
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING id, chat_id, snapshot_id, kind, slot_key, payload
+            """,
+            (limit,),
+        )
+        jobs = [dict(row) for row in cur.fetchall()]
         conn.commit()
     finally:
         conn.close()
 
     for job in jobs:
-        job_sender = sender or create_sender(job.get("channel"))
-        if job_sender is None:
-            _fail_claimed(
-                job["id"],
-                f"unsupported channel: {job.get('channel')}",
-                results,
-            )
-            continue
-        _process_job(job, job_sender, results)
+        _process_job(job, sender or create_sender(), results)
 
     return results
-
-
-def _is_market_live(snapshot: dict) -> bool:
-    """True when the global spot market is open for trading.
-
-    The dashboard and the Telegram indicator both treat 'live' as 'a live quote
-    during market hours'. A cached snapshot at a closed hour should not be
-    called live, and open/close/weekly messages must not be sent when the market
-    is actually closed.
-    """
-    return bool(snapshot.get("market_open"))

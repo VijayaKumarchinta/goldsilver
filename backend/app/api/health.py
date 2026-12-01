@@ -25,6 +25,7 @@ def health():
         db_err = type(e).__name__
 
     scheduler = scheduler_manager._scheduler
+
     return jsonify(
         {
             "status": "ok" if db_ok else "degraded",
@@ -32,8 +33,10 @@ def health():
             "db_error": db_err,
             "feed": feed_health(),
             "scheduler_running": bool(scheduler and scheduler.running),
+            "ready": db_ok and scheduler_manager.running(),
         }
     ), (200 if db_ok else 503)
+
 
 
 @health_bp.route("/scheduler", methods=["GET"])
@@ -48,6 +51,38 @@ def scheduler_status():
         for j in scheduler.get_jobs()
     ]
     return jsonify({"running": scheduler.running, "jobs": jobs}), 200
+
+
+@health_bp.route("/ready", methods=["GET"])
+def ready():
+    """Production readiness endpoint for Render health checks.
+
+    Ready means the DB is reachable and the scheduler is running. This is the
+    signal a platform can use to route traffic or decide the service is healthy,
+    rather than relying on the keep-alive ping workaround.
+    """
+    db_ok = True
+    db_err = None
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        cur.execute("SELECT 1")
+        cur.close()
+        conn.close()
+    except Exception as e:
+        db_ok = False
+        db_err = type(e).__name__
+
+    ready_status = db_ok and scheduler_manager.running()
+    return jsonify(
+        {
+            "ready": ready_status,
+            "db": db_ok,
+            "db_error": db_err,
+            "scheduler_running": scheduler_manager.running(),
+            "deliverable": bool(Config.TELEGRAM_BOT_TOKEN and Config.TELEGRAM_CHAT_ID),
+        }
+    ), (200 if ready_status else 503)
 
 
 @health_bp.route("/telegram", methods=["GET"])
@@ -115,4 +150,5 @@ def telegram_status():
         result["destinations_error"] = type(exc).__name__
 
     result["deliverable"] = bool(result.get("bot_ok") and result.get("chat_reachable"))
+    result["automation_running"] = scheduler_manager.running()
     return jsonify(result), 200

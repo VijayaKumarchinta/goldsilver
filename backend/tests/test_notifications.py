@@ -5,11 +5,15 @@ notification_jobs table made the status read raise. These tests pin the
 per-job isolation and the predictable formatting error.
 """
 
+from datetime import datetime, timezone
+
 import pytest
 
+from app.scheduler import jobs
 from app.services import notification_dispatcher as dispatcher
 from app.services.message_formatter import (
     SnapshotNotFormattable,
+    _market_state_text,
     format_price_message,
     message_safe_snapshot,
 )
@@ -124,6 +128,108 @@ def test_notification_status_survives_an_empty_table(monkeypatch):
     assert status["interval_minutes"] == dispatcher.Config.UPDATE_INTERVAL_MINUTES
 
 
+def test_notification_status_uses_next_wall_clock_slot(monkeypatch):
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            current = datetime(2026, 12, 1, 9, 44, tzinfo=timezone.utc)
+            return current if tz is None else current.astimezone(tz)
+
+    class StatusCursor:
+        def __init__(self):
+            self.calls = 0
+
+        def execute(self, *args, **kwargs):
+            pass
+
+        def fetchone(self):
+            self.calls += 1
+            if self.calls == 1:
+                return {
+                    "last_sent_at": datetime(
+                        2026, 12, 1, 9, 43, tzinfo=timezone.utc
+                    ),
+                    "last_periodic_sent_at": datetime(
+                        2026, 12, 1, 9, 43, tzinfo=timezone.utc
+                    ),
+                    "last_periodic_attempt_at": datetime(
+                        2026, 12, 1, 9, 40, tzinfo=timezone.utc
+                    ),
+                }
+            return {"status": "sent"}
+
+    monkeypatch.setattr(dispatcher, "datetime", FixedDatetime)
+    monkeypatch.setattr(dispatcher, "get_db", lambda: _Conn(StatusCursor()))
+    monkeypatch.setattr(dispatcher, "ensure_hourly_notification_schema", lambda: None)
+
+    status = dispatcher.get_notification_status()
+
+    assert status["next_send_at"] == datetime(
+        2026, 12, 1, 9, 50, tzinfo=timezone.utc
+    )
+
+
+def test_periodic_update_does_not_skip_next_cron_slot_after_mid_slot_send(
+    monkeypatch,
+):
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            current = datetime(2026, 12, 1, 9, 50, tzinfo=timezone.utc)
+            return current if tz is None else current.astimezone(tz)
+
+    previous_send = datetime(2026, 12, 1, 9, 43, tzinfo=timezone.utc)
+    previous_slot = datetime(2026, 12, 1, 9, 40, tzinfo=timezone.utc)
+    expected_slot = datetime(2026, 12, 1, 9, 50, tzinfo=timezone.utc)
+    scheduled_slots = []
+    created_slots = []
+
+    monkeypatch.setattr(jobs, "datetime", FixedDatetime)
+    monkeypatch.setattr(jobs, "ensure_hourly_notification_schema", lambda: None)
+    monkeypatch.setattr(jobs, "dispatch_pending", lambda sender=None: {"sent": 0})
+    monkeypatch.setattr(jobs, "create_sender", lambda: None)
+    monkeypatch.setattr(
+        jobs,
+        "get_notification_status",
+        lambda: {
+            "last_sent_at": previous_send,
+            "last_periodic_attempt_at": previous_slot,
+            "last_periodic_status": "sent",
+            "next_send_at": expected_slot,
+        },
+    )
+    monkeypatch.setattr(jobs.Config, "TELEGRAM_BOT_TOKEN", "configured")
+    monkeypatch.setattr(jobs, "list_enabled", lambda: [{"id": 1}])
+    monkeypatch.setattr(
+        jobs, "has_scheduled_slot", lambda slot: scheduled_slots.append(slot) or False
+    )
+    monkeypatch.setattr(
+        jobs,
+        "get_latest_snapshot",
+        lambda: {
+            "metals": {
+                "XAU": {"live": True},
+                "XAG": {"live": True},
+            }
+        },
+    )
+    monkeypatch.setattr(jobs, "message_safe_snapshot", lambda snapshot: True)
+    monkeypatch.setattr(jobs, "save_snapshot", lambda snapshot, event_type: 42)
+    monkeypatch.setattr(
+        jobs,
+        "create_jobs",
+        lambda snapshot_id, event_type, scheduled_for=None: (
+            created_slots.append(scheduled_for) or 1
+        ),
+    )
+
+    result = jobs._run_periodic_update()
+
+    assert result["due"] is True
+    assert scheduled_slots == [expected_slot]
+    assert created_slots == [expected_slot]
+
+
 def test_notification_status_ignores_pending_jobs_for_disabled_destinations(
     monkeypatch,
 ):
@@ -194,7 +300,6 @@ def test_dispatch_continues_after_a_bad_snapshot(monkeypatch):
     assert result["failed"] == 1
     assert conn.committed is True
 
-
 def test_sender_exception_is_a_retry_not_a_crash(monkeypatch):
     jobs = [
         {
@@ -217,3 +322,22 @@ def test_sender_exception_is_a_retry_not_a_crash(monkeypatch):
 
     assert result["retry_scheduled"] == 1
     assert result["sent"] == 0
+
+
+def test_telegram_sender_rejects_empty_text_without_network_call(monkeypatch):
+    monkeypatch.setattr(
+        dispatcher.Config, "TELEGRAM_BOT_TOKEN", "123:placeholder"
+    )
+
+    from app.messaging.telegram import TelegramSender
+
+    sender = TelegramSender()
+
+    outcome = sender.send("-100", "")
+    assert outcome == {"ok": False, "detail": "message_text_empty"}
+
+    outcome = sender.send("-100", "   ")
+    assert outcome == {"ok": False, "detail": "message_text_empty"}
+
+    outcome = sender.send("-100", None)
+    assert outcome == {"ok": False, "detail": "message_text_empty"}

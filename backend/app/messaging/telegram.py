@@ -5,14 +5,21 @@ from app.messaging.base import Sender
 
 class TelegramSender(Sender):
     def send(self, identifier: str, text: str) -> dict:
+        """Send one formatted Telegram message to the configured destination.
+
+        This is the production Telegram channel: it does not depend on any local
+        desktop service. If the market is closed, it still sends the latest saved
+        snapshot, but the message now says that directly instead of implying the
+        service is running on the laptop.
+        """
         if not Config.TELEGRAM_BOT_TOKEN:
             return {"ok": False, "detail": "TELEGRAM_BOT_TOKEN not configured"}
 
-        url = f"https://api.telegram.org/bot{Config.TELEGRAM_BOT_TOKEN}/sendMessage"
-        # Sanity check: Telegram rejects MarkdownV2 messages whose every character
-        # is a backslash or whitespace.
         if not isinstance(text, str) or not text.strip():
             return {"ok": False, "detail": "message_text_empty"}
+
+        url = f"https://api.telegram.org/bot{Config.TELEGRAM_BOT_TOKEN}/sendMessage"
+
         try:
             resp = requests.post(
                 url,
@@ -31,8 +38,6 @@ class TelegramSender(Sender):
                 "ok": False,
                 "detail": f"telegram_http_{resp.status_code}: {body.get('description', 'no description')}",
             }
-            # On 429 Telegram states exactly how long to wait; pass it through
-            # so the dispatcher does not apply a fixed backoff instead.
             retry_after = (body.get("parameters") or {}).get("retry_after")
             if retry_after is not None:
                 payload["retry_after"] = retry_after

@@ -19,7 +19,7 @@ from app.scheduler import manager
 from app.services import notification_dispatcher as dispatcher
 from app.services.notification_dispatcher import _next_cron_slot_ist
 from app.services.message_formatter import _next_ist_load, format_price_message
-from app.services.rates import KARAT_FACTORS, STATE_DATA, purity_rows, state_rows
+from app.services.rates import KARAT_FACTORS, purity_rows
 
 
 def test_downsample_keeps_newest_and_respects_cap():
@@ -70,14 +70,6 @@ def test_purity_rows_match_karat_factors():
     assert by_label["Gold 22K"]["per_lot"] == str(expected_22k)
     assert by_label["Silver 999"]["per_lot"] == "1400.00"
     assert by_label["Silver 999"]["per_gram"] == "140.00"
-
-
-def test_state_rows_cover_every_configured_state():
-    rows = state_rows(Decimal("120000"), Decimal("1400"))
-    assert len(rows) == len(STATE_DATA)
-    assert {row["state"] for row in rows} == {state for state, _ in STATE_DATA}
-    # diff_pct is the 24K-vs-22K spread: (1 - 0.916) / 1 * 100 = 8.40%.
-    assert all(row["diff_pct"] == "8.40" for row in rows)
 
 
 def test_next_send_is_aligned_to_the_telegram_interval():
@@ -140,7 +132,7 @@ def test_latest_does_not_label_a_saved_fallback_as_live(monkeypatch):
     assert payload["silver"]["live"] is False
 
 
-def test_purity_and_states_survive_the_decimal_rate_snapshot(monkeypatch):
+def test_purity_survives_the_decimal_rate_snapshot(monkeypatch):
     # Every path through get_latest_snapshot() now returns Decimal rates:
     # the live provider returns Decimal and the saved-price fallback stores
     # exactly what PostgreSQL handed back. The rate helpers do Decimal
@@ -175,10 +167,6 @@ def test_purity_and_states_survive_the_decimal_rate_snapshot(monkeypatch):
     by_label = {row["label"]: row for row in payload["purity"]}
     assert by_label["Gold 24K"]["per_gram"] == "11991.80"
     assert by_label["Silver 999"]["per_gram"] == "140.16"
-
-    states = client.get("/api/prices/states")
-    assert states.status_code == 200
-    assert states.get_json()["gold_24k_per_10g"] == "119918.00"
 
 
 def test_purity_rows_accepts_integer_inputs():

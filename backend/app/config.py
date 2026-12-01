@@ -6,7 +6,7 @@ load_dotenv()
 
 class Config:
     DATABASE_URL = os.getenv("DATABASE_URL")
-    SECRET_KEY = os.getenv("SECRET_KEY", "dev")
+    SECRET_KEY = os.getenv("SECRET_KEY")
     TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
     TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
@@ -24,11 +24,38 @@ class Config:
     # value, so changing the interval here cannot leave them disagreeing.
     UPDATE_INTERVAL_MINUTES = 10
 
+    # AI automation layer. When enabled, notification text is generated through
+    # the generator contract instead of only the price formatter. Today the
+    # default generator still formats the price snapshot, but the contract is
+    # now the place a real model/provider would be wired.
+    AI_MESSAGE_ENABLED = os.getenv("AI_MESSAGE_ENABLED", "0").strip().lower() in ("1", "true", "yes")
+
+    # Multi-user Telegram bot. The webhook endpoint verifies the secret Telegram
+    # sends in the configured header; ADMIN_TOKEN protects operational endpoints
+    # that expose chat ids and delivery status.
+    TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET")
+
+    WEBHOOK_PATH_SECRET = os.getenv("WEBHOOK_PATH_SECRET")
+
+    WEBHOOK_SECRET_HEADER_KEY = os.getenv(
+        "WEBHOOK_SECRET_HEADER_KEY", "X-Telegram-Bot-Api-Secret-Token"
+    )
+
+    ADMIN_TOKEN = os.getenv("ADMIN_TOKEN")
+
+    # Rate limiting for Telegram sends
+    SEND_RATE_PER_SEC = float(os.getenv("SEND_RATE_PER_SEC", "25"))
+
+    # Auto-register webhook on startup
+    AUTO_SET_WEBHOOK = os.getenv("AUTO_SET_WEBHOOK", "0").strip().lower() in ("1", "true", "yes")
+
+    PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL")
+
     @classmethod
     def validate(cls):
         """Fail at startup with a named variable instead of inside a request."""
         missing = [
-            name for name in ("DATABASE_URL",) if not getattr(cls, name, None)
+            name for name in ("DATABASE_URL", "SECRET_KEY", "TELEGRAM_BOT_TOKEN") if not getattr(cls, name, None)
         ]
         if missing:
             raise RuntimeError(

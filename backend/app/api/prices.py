@@ -1,12 +1,8 @@
 from decimal import Decimal, ROUND_HALF_UP
 from flask import Blueprint, jsonify
 from app.repositories.history import get_chart_history
-from app.services.market_data import (
-    current_snapshot,
-    feed_health,
-    get_open_close_delta,
-)
-from app.services.rates import purity_rows, state_rows
+from app.services.market_data import current_snapshot, feed_health
+from app.services.rates import purity_rows
 
 prices_bp = Blueprint("prices", __name__)
 
@@ -94,18 +90,6 @@ def chart_range(range_val):
     return jsonify(history), 200
 
 
-@prices_bp.route("/delta/<metal>", methods=["GET"])
-def delta(metal):
-    """Open/close delta for a metal (gold or silver)."""
-    if metal not in ("XAU", "XAG"):
-        return jsonify({"error": "invalid metal"}), 400
-    name = "Gold" if metal == "XAU" else "Silver"
-    d = get_open_close_delta(metal)
-    d["name"] = name
-    d["metal"] = metal
-    return jsonify(d), 200
-
-
 @prices_bp.route("/purity", methods=["GET"])
 @prices_bp.route("/purity/", methods=["GET"])
 def purity():
@@ -119,31 +103,6 @@ def purity():
         jsonify(
             {
                 "purity": purity_rows(gold_10g, silver_10g),
-                "gold_24k_per_10g": str(
-                    gold_10g.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                ),
-                "silver_per_10g": str(
-                    silver_10g.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                ),
-            }
-        ),
-        200,
-    )
-
-
-@prices_bp.route("/states", methods=["GET"])
-@prices_bp.route("/states/", methods=["GET"])
-def states():
-    """Rates by state with local premiums."""
-    snap = current_snapshot()
-    gold = snap["metals"]["XAU"]
-    silver = snap["metals"]["XAG"]
-    gold_10g = Decimal(str(gold["inr_per_gram"])) * 10
-    silver_10g = Decimal(str(silver["inr_per_gram"])) * 10
-    return (
-        jsonify(
-            {
-                "states": state_rows(gold_10g, silver_10g),
                 "gold_24k_per_10g": str(
                     gold_10g.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 ),
