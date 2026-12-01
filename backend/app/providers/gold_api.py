@@ -1,28 +1,29 @@
 """Live gold / silver + USD/INR in one request.
 
-Source: https://gold-api.com  (free, no key, unlimited live prices)
+Source: https://api.gold-api.com/price/{symbol}/{currency}  (free, no key)
 
-gold-api.com serves the spot price of each symbol in the currency asked for,
-``/price/{symbol}/{currency}``, and keeps the timestamp of the reading it
-held itself (``updatedAt``). The app needs one live reading of gold AND
-silver plus the currency reference, so this provider calls the two symbol
-endpoints (``XAU`` / ``XAG``) in INR and normalises them into the exact
-shape every other provider returns:
+The live line is ``/price/{symbol}/{currency}``. The app asks for XAU and
+XAG in INR, so the rupee-level fields are global spot converted to INR, not
+MCX futures. gold-api.com keeps the timestamp of the reading it held itself
+(``updatedAt``), which is the timestamp the dashboard shows rather than the
+request time.
 
-    {\"gold\": {\"price\": INR per 10 g}, \"silver\": {\"price\": INR per kg},
-     \"fx\": USD/INR, \"spot\": {\"XAU\": USD/oz, \"XAG\": USD/oz},
-     \"provider\": \"gold_api\", \"fetched_at\": <oldest source updatedAt>, \"cached\": bool}
+The provider returns one quote in the shape every other provider must match:
+
+    {
+        "gold": {"price": INR per 10 g, "expiry": None},
+        "silver": {"price": INR per kg, "expiry": None},
+        "fx": USD/INR,
+        "spot": {"XAU": USD/oz, "XAG": USD/oz},
+        "provider": "gold_api",
+        "fetched_at": <oldest source updatedAt>,
+        "cached": bool
+    }
 
 The rupee-level fields are derived from the troy-ounce spot price, so the
-displayed gold and silver numbers are spot-INR prices, not MCX futures.
-
-The provider also carries ``fetched_at``, already aware so it can be handed
-straight to the dashboard feed-health and the Telegram/update timestamps.
-
-Provider choice: the user asked for a single live feeder and gold-api.com is
-the only free, keyless, no-rate-limit endpoint in the project that exposes
-BOTH XAU and XAG at once, in INR. The TradingView scanner is therefore no
-longer part of the live path.
+displayed gold and silver numbers are spot-INR prices. The USD/oz COMEX
+reference is the INR spot divided by USD/INR, which is what the Telegram
+message and the COMEX line on the dashboard display.
 """
 
 import logging
@@ -37,13 +38,15 @@ from app.config import Config
 
 log = logging.getLogger(__name__)
 
-# One request a minute is plenty for a dashboard and keeps gold-api's
-# shared-egress limits away from the normal request path.
+# Conservative ceiling for a free, keyless endpoint: one live read per
+# minute keeps the dashboard fed and stays well clear of any shared-egress
+# limits (the provider archives the reading it held, so a cached replay is
+# still a real timestamp the dashboard can show).
 CACHE_SECONDS = 60
 
-# Retry quickly at first. A flaky connection should not knock the feed onto
-# saved prices: the feed keeps its last good quote and is refreshed within
-# the same threshold as the feed banner.
+# The live URL is rate-limited only by the same shared-egress envelope as
+# every other request, so the retry budget is short and capped: a flaky
+# connection drops back to the last good quote rather than stalling the feed.
 RETRY_BASE_SECONDS = 10
 RETRY_MAX_SECONDS = 60
 RETRY_JITTER = 0.2
@@ -55,6 +58,8 @@ HEADERS = {
         "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
     ),
 }
+
+LIVE_URL = "https://api.gold-api.com/price/{symbol}/{currency}"
 
 # troy oz -> grams, from app config (default 31.1035 g)
 _ounce = Config.TROY_OUNCE_IN_GRAMS
@@ -104,12 +109,13 @@ def _request_quote() -> dict:
             f"limit {Config.FEED_STALE_SECONDS}s)"
         )
 
-    # The API returns INR per troy ounce; convert to the app's display units.
+    # gold-api.com returns INR per troy ounce; convert to the app's display
+    # units. Gold is shown per 10 g and silver per kg.
     gold_per_10g = gold["price"] * 10 / _ounce
     silver_per_kg = silver["price"] * 1000 / _ounce
 
-    # USD/oz spot (what this app's COMEX reference and the Telegram message
-    # display) = INR/oz / USD/INR.
+    # USD/oz COMEX reference shown on the dashboard and in the Telegram
+    # message = INR/oz spot / USD/INR.
     fx = gold["exchangeRate"]
     gold_usd = gold["price"] / fx
     silver_usd = silver["price"] / fx
@@ -140,7 +146,12 @@ def _source_updated_at(payload: dict) -> datetime:
 
 
 def _get_price(symbol: str, currency: str) -> dict:
-    url = f"https://api.gold-api.com/price/{symbol}/{currency}"
+    """One live read from the gold-api.com price endpoint.
+
+    The live line is ``/price/{symbol}/{currency}``; the app asks for XAU and
+    XAG in INR so the rupee-level fields are spot-INR, not MCX futures.
+    """
+    url = LIVE_URL.format(symbol=symbol, currency=currency)
     response = requests.get(url, headers=HEADERS, timeout=15)
     response.raise_for_status()
     payload = response.json()

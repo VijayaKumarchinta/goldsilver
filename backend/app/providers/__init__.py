@@ -21,6 +21,10 @@ exchange unit for that metal (gold per 10 g, silver per kg). A provider that
 only returns COMEX USD/oz spot does not satisfy this contract, even when it
 also returns USD/INR, because ``market_data._live_quote`` validates the INR
 quote against the converted COMEX reference before it accepts the reading.
+
+The live URL is ``https://api.gold-api.com/price/{symbol}/{currency}``.
+The app asks for XAU and XAG in INR, so the rupee-level fields are global
+spot converted to INR, not MCX futures.
 """
 
 import logging
