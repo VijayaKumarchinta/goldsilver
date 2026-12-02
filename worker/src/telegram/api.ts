@@ -80,9 +80,11 @@ export async function sendMessage(
   const lowered = detail.toLowerCase();
   const terminal =
     response.status === 403 ||
+    response.status === 404 ||
     lowered.includes("chat not found") ||
     lowered.includes("bot was blocked") ||
-    lowered.includes("user is deactivated");
+    lowered.includes("user is deactivated") ||
+    lowered.includes("invalid token");
 
   return {
     ok: false,

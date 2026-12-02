@@ -140,9 +140,14 @@ export async function handleUpdate(env: Env, update: Record<string, any>): Promi
         await reply("No price data yet. The feed updates once a minute, please try again shortly.");
         return;
       }
-      const sent = await sendMessage(env, chatId, formatPriceMessage(snapshot, "periodic_update", {
-        intervalMinutes: Number(env.UPDATE_INTERVAL_MINUTES ?? 10),
-      }));
+      const sent = await sendMessage(
+        env,
+        chatId,
+        formatPriceMessage(snapshot, "periodic_update", {
+          intervalMinutes: Number(env.UPDATE_INTERVAL_MINUTES ?? 10),
+        }),
+        { markdown: false },
+      );
       if (!sent.ok) await reply("Prices are temporarily unavailable. Please try again shortly.");
       return;
     }
@@ -199,7 +204,12 @@ async function handleCallback(env: Env, callback: Record<string, any>): Promise<
   if (data === "price") {
     const snapshot = await latestSnapshot(env);
     if (snapshot) {
-      await sendMessage(env, chatId, formatPriceMessage(snapshot, "periodic_update"));
+      await sendMessage(
+        env,
+        chatId,
+        formatPriceMessage(snapshot, "periodic_update"),
+        { markdown: false },
+      );
     } else {
       await reply("No price data yet.");
     }

@@ -206,7 +206,7 @@ function onRangeChange(range) {
       </section>
 
       <div v-if="error" class="dashboard-alert" role="alert">{{ error }}</div>
-      <button type="button" class="retry-btn" @click="retryLoad()" :disabled="error === null">Retry load</button>
+      <button v-if="error" type="button" class="retry-btn" @click="retryLoad()">Retry load</button>
       <p class="sr-only" aria-live="polite" aria-atomic="true">{{ feedAnnouncement }}</p>
       <p class="sr-only" aria-live="polite" aria-atomic="true">{{ deliveryAnnouncement }}</p>
       <p class="sr-only" aria-live="polite" aria-atomic="true">{{ dataAnnouncement }}</p>
@@ -384,27 +384,6 @@ function onRangeChange(range) {
 </template>
 
 <style scoped>
-.retry-btn {
-  align-self: flex-start;
-  padding: 6px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel);
-  color: var(--ink-2);
-  font-size: 12px;
-  font-weight: 650;
-}
-
-.retry-btn:hover:not(:disabled) {
-  border-color: var(--ink-2);
-  color: var(--ink);
-}
-
-.retry-btn:disabled {
-  opacity: .5;
-  cursor: not-allowed;
-}
-
 .dashboard-main {
   max-width: 1440px;
   gap: 18px;

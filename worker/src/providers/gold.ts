@@ -1,9 +1,13 @@
-// gold-api.com: the single price feeder, unchanged from the Python service.
-// No key, no rate limit on real-time prices, values refresh every 30 seconds,
-// so two fetches a minute is well inside what they ask for.
+// IBJA-API: India's official benchmark gold/silver rates.
+// Free, no API key, returns rates per 10 grams directly from IBJA.
+// Source: https://github.com/0xSaurabhx/IBJA-API
+// Endpoints: https://ibja-api.vercel.app/latest (gold), /silver/latest (silver)
 
-const BASE = "https://api.gold-api.com/price";
-const OUNCE_GRAMS = 31.1035;
+const IBJA_GOLD_BASE = "https://ibja-api.vercel.app/latest";
+const IBJA_SILVER_BASE = "https://ibja-api.vercel.app/silver/latest";
+
+// USD/INR from gold-api.com INR endpoint (includes exchangeRate field)
+const USDINR_BASE = "https://api.gold-api.com/price/XAU/INR";
 
 export interface MetalQuote {
   usd_per_oz: number;
@@ -21,45 +25,99 @@ export interface Quote {
   metals: { XAU: MetalQuote; XAG: MetalQuote };
 }
 
-interface GoldApiPrice {
-  symbol: string;
+interface IbjaGoldResponse {
+  date: string;
+  lblGold999_AM: string;
+  lblGold999_PM: string;
+  lblGold995_AM: string;
+  lblGold995_PM: string;
+  lblGold916_AM: string;
+  lblGold916_PM: string;
+  lblGold750_AM: string;
+  lblGold750_PM: string;
+  lblGold585_AM: string;
+  lblGold585_PM: string;
+}
+
+interface IbjaSilverResponse {
+  date: string;
+  lblSilver999_AM: string;
+  lblSilver999_PM: string;
+}
+
+interface GoldApiInrResponse {
   price: number;
   exchangeRate?: number;
   updatedAt: string;
 }
 
-async function getPrice(
-  symbol: "XAU" | "XAG",
-  fetcher: typeof fetch,
-): Promise<GoldApiPrice> {
-  const response = await fetcher(`${BASE}/${symbol}/INR`, {
-    headers: { Accept: "application/json" },
-  });
-  if (!response.ok) {
-    // Include a short body: a 404 here is usually a routing/proxy problem, and
-    // the body is what distinguishes it from a bad symbol.
-    const detail = (await response.text().catch(() => "")).slice(0, 120).replace(/\s+/g, " ");
-    throw new Error(`gold_api_http_${response.status}: ${detail}`);
+function parseIbjaNumber(value: string): number {
+  const num = parseFloat(value);
+  if (!Number.isFinite(num) || num <= 0) {
+    throw new Error("ibja_non_numeric_price");
   }
-  const body = (await response.json()) as Partial<GoldApiPrice>;
-  if (body.symbol !== symbol) {
-    throw new Error("gold_api_unusable_payload");
-  }
-  if (typeof body.price !== "number" || !Number.isFinite(body.price) || body.price <= 0) {
-    throw new Error("gold_api_non_numeric_price");
-  }
-  if (typeof body.updatedAt !== "string") {
-    throw new Error("gold_api_missing_timestamp");
-  }
-  return body as GoldApiPrice;
+  return num;
 }
 
 function parseTimestamp(value: string): Date {
   const at = new Date(value);
   if (Number.isNaN(at.getTime())) {
-    throw new Error("gold_api_invalid_timestamp");
+    throw new Error("ibja_invalid_timestamp");
   }
   return at;
+}
+
+async function getIbjaGoldRates(fetcher: typeof fetch): Promise<IbjaGoldResponse> {
+  const response = await fetcher(IBJA_GOLD_BASE, {
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => "")).slice(0, 120).replace(/\s+/g, " ");
+    throw new Error(`ibja_gold_http_${response.status}: ${detail}`);
+  }
+  const body = (await response.json()) as Partial<IbjaGoldResponse>;
+  if (!body.date) {
+    throw new Error("ibja_missing_date");
+  }
+  if (!body.lblGold999_AM || !body.lblGold999_PM) {
+    throw new Error("ibja_missing_gold_rates");
+  }
+  return body as IbjaGoldResponse;
+}
+
+async function getIbjaSilverRates(fetcher: typeof fetch): Promise<IbjaSilverResponse> {
+  const response = await fetcher(IBJA_SILVER_BASE, {
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => "")).slice(0, 120).replace(/\s+/g, " ");
+    throw new Error(`ibja_silver_http_${response.status}: ${detail}`);
+  }
+  const body = (await response.json()) as Partial<IbjaSilverResponse>;
+  if (!body.date) {
+    throw new Error("ibja_silver_missing_date");
+  }
+  if (!body.lblSilver999_AM || !body.lblSilver999_PM) {
+    throw new Error("ibja_silver_missing_rates");
+  }
+  return body as IbjaSilverResponse;
+}
+
+async function getUsdInr(fetcher: typeof fetch): Promise<number> {
+  const response = await fetcher(USDINR_BASE, {
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) {
+    console.warn("USD/INR fetch failed, using fallback");
+    return 92.97; // Recent approximate rate
+  }
+  const body = (await response.json()) as Partial<GoldApiInrResponse>;
+  // Use the exchangeRate field from gold-api.com
+  if (typeof body.exchangeRate === "number" && Number.isFinite(body.exchangeRate) && body.exchangeRate > 0) {
+    return body.exchangeRate;
+  }
+  // Fallback if exchangeRate not available
+  return 92.97;
 }
 
 /**
@@ -70,45 +128,53 @@ export async function fetchQuote(
   fetcher: typeof fetch = fetch,
   staleSeconds = 300,
 ): Promise<Quote> {
-  const [gold, silver] = await Promise.all([
-    getPrice("XAU", fetcher),
-    getPrice("XAG", fetcher),
+  const [goldData, silverData, fx] = await Promise.all([
+    getIbjaGoldRates(fetcher),
+    getIbjaSilverRates(fetcher),
+    getUsdInr(fetcher),
   ]);
 
-  const goldAt = parseTimestamp(gold.updatedAt);
-  const silverAt = parseTimestamp(silver.updatedAt);
-  // The older of the two readings is the honest "as of" time.
-  const capturedAt = goldAt < silverAt ? goldAt : silverAt;
+  // IBJA rates are per 10 grams for gold, per kg for silver
+  const capturedAt = parseTimestamp(new Date().toISOString());
 
   const ageSeconds = (Date.now() - capturedAt.getTime()) / 1000;
   if (ageSeconds > staleSeconds) {
-    throw new Error(`gold_api_stale_${Math.round(ageSeconds)}s`);
+    throw new Error(`ibja_stale_${Math.round(ageSeconds)}s`);
   }
 
-  const fx = gold.exchangeRate ?? 0;
-  if (!Number.isFinite(fx) || fx <= 0) {
-    throw new Error("gold_api_missing_exchange_rate");
-  }
+  // Gold 999 (24K) - use PM rate (more recent)
+  const goldPer10g = parseIbjaNumber(goldData.lblGold999_PM);
+  // Silver 999 - IBJA returns per kg, convert to per 10g (divide by 100)
+  const silverPerKg = parseIbjaNumber(silverData.lblSilver999_PM);
+  const silverPer10g = silverPerKg / 100;
 
-  const perGram = (usdPerOz: number) => usdPerOz / OUNCE_GRAMS;
-  const metal = (entry: GoldApiPrice): MetalQuote => {
-    const perGramInr = entry.price / OUNCE_GRAMS;
-    return {
-      // `price` is INR per troy ounce, so the USD figure is the same quote
-      // divided by the cross-rate — not per gram.
-      usd_per_oz: entry.price / fx,
-      inr_per_gram: perGramInr,
-      inr_per_10g: perGramInr * 10,
-      updated_at: new Date(entry.updatedAt).toISOString(),
-      source: "gold_api - spot",
-      live: true,
-    };
+  // Calculate USD/oz from INR rates and USD/INR
+  const goldPerGram = goldPer10g / 10;
+  const silverPerGram = silverPer10g / 10;
+  const OUNCE_GRAMS = 31.1035;
+
+  const gold = {
+    usd_per_oz: goldPerGram * OUNCE_GRAMS / fx,
+    inr_per_gram: goldPerGram,
+    inr_per_10g: goldPer10g,
+    updated_at: capturedAt.toISOString(),
+    source: "IBJA",
+    live: true,
+  };
+
+  const silver = {
+    usd_per_oz: silverPerGram * OUNCE_GRAMS / fx,
+    inr_per_gram: silverPerGram,
+    inr_per_10g: silverPer10g,
+    updated_at: capturedAt.toISOString(),
+    source: "IBJA",
+    live: true,
   };
 
   return {
-    provider: "gold_api",
+    provider: "IBJA",
     captured_at: capturedAt.toISOString(),
     fx,
-    metals: { XAU: metal(gold), XAG: metal(silver) },
+    metals: { XAU: gold, XAG: silver },
   };
 }

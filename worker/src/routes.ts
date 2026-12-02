@@ -55,10 +55,10 @@ async function deliveryStatus(env: Env) {
   };
 }
 
-async function pricesLatest(env: Env): Promise<Response> {
+async function pricesLatest(env: Env, request: Request): Promise<Response> {
   const snapshot = await latestSnapshot(env);
   if (!snapshot?.metals.XAU || !snapshot.metals.XAG) {
-    return json(env, { error: "No current or saved market prices are available" }, 503);
+    return json(env, { error: "No current or saved market prices are available" }, 503, request);
   }
   return json(env, {
     gold: quoteBody(snapshot.metals.XAU),
@@ -67,21 +67,21 @@ async function pricesLatest(env: Env): Promise<Response> {
     market_open: snapshot.market_open,
     captured_at: snapshot.captured_at,
     feed: await feedHealth(env),
-  });
+  }, 200, request);
 }
 
-async function purity(env: Env): Promise<Response> {
+async function purity(env: Env, request: Request): Promise<Response> {
   const snapshot = await latestSnapshot(env);
   const gold = snapshot?.metals.XAU?.inr_per_gram;
   const silver = snapshot?.metals.XAG?.inr_per_gram;
   if (typeof gold !== "number" || typeof silver !== "number") {
-    return json(env, { error: "No current market prices are available" }, 503);
+    return json(env, { error: "No current market prices are available" }, 503, request);
   }
   return json(env, {
     purity: purityRows(gold * 10, silver * 10),
     gold_24k_per_10g: round2(gold * 10).toFixed(2),
     silver_per_10g: round2(silver * 10).toFixed(2),
-  });
+  }, 200, request);
 }
 
 async function logs(env: Env, request: Request): Promise<Response> {
@@ -92,7 +92,7 @@ async function logs(env: Env, request: Request): Promise<Response> {
 
   const rows = await recentJobs(env, 50);
   const status = await deliveryStatus(env);
-  if (rows.length === 0) return json(env, { logs: [], source: "db", ...status });
+  if (rows.length === 0) return json(env, { logs: [], source: "db", ...status }, 200, request);
 
   const entries = rows.map((row) => {
     let note = "";
@@ -131,13 +131,13 @@ async function logs(env: Env, request: Request): Promise<Response> {
     };
   });
 
-  return json(env, { logs: entries, source: "db", ...status });
+  return json(env, { logs: entries, source: "db", ...status }, 200, request);
 }
 
 async function adminStats(env: Env, request: Request): Promise<Response> {
   const allowed = adminAllowed(env, request);
-  if (allowed === "unconfigured") return json(env, { error: "ADMIN_TOKEN is not configured" }, 503);
-  if (!allowed) return json(env, { error: "forbidden" }, 403);
+  if (allowed === "unconfigured") return json(env, { error: "ADMIN_TOKEN is not configured" }, 503, request);
+  if (!allowed) return json(env, { error: "forbidden" }, 403, request);
 
   const byCadence = await countByCadence(env);
   const status = await deliveryStatus(env);
@@ -164,11 +164,11 @@ async function adminStats(env: Env, request: Request): Promise<Response> {
       username: job.username,
       created_at: job.created_at,
     })),
-  });
+  }, 200, request);
 }
 
 /** Ready means the database answers and the feed is not stale. */
-async function ready(env: Env): Promise<Response> {
+async function ready(env: Env, request: Request): Promise<Response> {
   let db = true;
   try {
     await env.DB.prepare("SELECT 1").first();
@@ -177,12 +177,12 @@ async function ready(env: Env): Promise<Response> {
   }
   const feed = db ? await feedHealth(env) : null;
   const isReady = db && feed !== null && !feed.stale;
-  return json(env, { ready: isReady, db, feed }, isReady ? 200 : 503);
+  return json(env, { ready: isReady, db, feed }, isReady ? 200 : 503, request);
 }
 
 async function telegramWebhook(env: Env, request: Request): Promise<Response> {
   if (!env.TELEGRAM_WEBHOOK_SECRET) {
-    return json(env, { error: "webhook secret is not configured" }, 503);
+    return json(env, { error: "webhook secret is not configured" }, 503, request);
   }
   // Telegram sends the secret as a query parameter on the POST URL, not a
   // header, so read it from the URL first and fall back to the header.
@@ -190,14 +190,14 @@ async function telegramWebhook(env: Env, request: Request): Promise<Response> {
     ? new URL(request.url).searchParams.get("secret_token") ?? null
     : request.headers.get("X-Telegram-Bot-Api-Secret-Token");
   if (!provided || provided !== env.TELEGRAM_WEBHOOK_SECRET) {
-    return json(env, { error: "forbidden" }, 403);
+    return json(env, { error: "forbidden" }, 403, request);
   }
 
   let update: Record<string, unknown>;
   try {
     update = (await request.json()) as Record<string, unknown>;
   } catch {
-    return json(env, { error: "invalid json" }, 400);
+    return json(env, { error: "invalid json" }, 400, request);
   }
 
   try {
@@ -207,15 +207,15 @@ async function telegramWebhook(env: Env, request: Request): Promise<Response> {
     // update storm, so the failure is logged and acknowledged.
     console.error("telegram_update_failed", (error as Error).message);
   }
-  return json(env, { ok: true });
+  return json(env, { ok: true }, 200, request);
 }
 
 async function telegramHealth(env: Env, request: Request): Promise<Response> {
   // Reports the bot's own username and whether a secret is configured; keep it
   // to operators rather than publishing it on the dashboard's origin.
   const allowed = adminAllowed(env, request);
-  if (allowed === "unconfigured") return json(env, { error: "ADMIN_TOKEN is not configured" }, 503);
-  if (!allowed) return json(env, { error: "forbidden" }, 403);
+  if (allowed === "unconfigured") return json(env, { error: "ADMIN_TOKEN is not configured" }, 503, request);
+  if (!allowed) return json(env, { error: "forbidden" }, 403, request);
 
   const me = await getMe(env);
   return json(env, {
@@ -225,14 +225,17 @@ async function telegramHealth(env: Env, request: Request): Promise<Response> {
     bot_error: me.error ?? null,
     webhook_secret_configured: Boolean(env.TELEGRAM_WEBHOOK_SECRET),
     deliverable: me.ok,
-  });
+  }, 200, request);
 }
 
 export async function handleRequest(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
 
-  if (request.method === "OPTIONS") return preflight(env);
+  if (request.method === "OPTIONS") return preflight(env, request);
+
+  // Helper that includes the request for proper CORS origin reflection
+  const jsonWithCors = (body: unknown, status = 200) => json(env, body, status, request);
 
   if (request.method === "GET") {
     switch (path) {
@@ -244,8 +247,7 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
         } catch {
           db = false;
         }
-        return json(
-          env,
+        return jsonWithCors(
           {
             status: db ? "ok" : "degraded",
             db,
@@ -257,10 +259,10 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
       }
       case "/api/prices/latest":
       case "/prices/latest":
-        return pricesLatest(env);
+        return pricesLatest(env, request);
       case "/api/prices/purity":
       case "/prices/purity":
-        return purity(env);
+        return purity(env, request);
       case "/api/logs":
       case "/logs":
         return logs(env, request);
@@ -269,12 +271,12 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
       case "/api/telegram/health":
         return telegramHealth(env, request);
       case "/api/health/ready":
-        return ready(env);
+        return ready(env, request);
       default:
         if (path.startsWith("/api/prices/chart/") || path.startsWith("/prices/chart/")) {
-          return json(env, await chartHistory(env.DB, path.replace(/^\/?api\/prices\/chart\//, "")));
+          return jsonWithCors(await chartHistory(env.DB, path.replace(/^\/?api\/prices\/chart\//, "")));
         }
-        return json(env, { error: "not found" }, 404);
+        return jsonWithCors({ error: "not found" }, 404);
     }
   }
 
@@ -282,5 +284,5 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
     return telegramWebhook(env, request);
   }
 
-  return json(env, { error: "not found" }, 404);
+  return jsonWithCors({ error: "not found" }, 404);
 }
