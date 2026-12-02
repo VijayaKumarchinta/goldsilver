@@ -490,22 +490,20 @@ The following are **already in place** per the live file system and were verifie
 
 ## 11. Priority order
 
-| Priority | Work | Why |
-| --- | --- | --- |
-| P0 | Fix Worker build blockers and D1 typing | Cannot safely deploy an unverified build |
-| P0 | Restore test infrastructure | Changes currently lack a reliable Worker regression gate |
-| P0 | Remove or correctly implement PostgreSQL adapter | Avoid a false portability guarantee and runtime failures |
-| P1 | Consolidate frontend polling and status logic | Reduce redundant calls and misleading UI |
-| P1 | Verify queue idempotency, retry and rate limiting | Notification reliability is central to the app |
-| P1 | Consolidate frontend polling and status logic | Reduce redundant calls and misleading UI |
-| P1 | Verify queue idempotency, retry and rate limiting (DONE) | Notification reliability is central to the app |
-| P1 | Harden provider validation and failure behaviour (DONE) | Market prices must be trustworthy |
-| P1 | Add CI, secrets and production environment configuration | Repeatable deployment and safer operations |
-| P2 | Multi-currency data model and API | Required for the broader product — scope expansion, rejected |
-| P2 | Named timezone-aware snapshots | Required for Asia/New York/London reporting — scope expansion, rejected |
-| P2 | WhatsApp channel | Required for multi-channel delivery — scope expansion, rejected |
-| P2 | Constrained AI Q&A and quotas | Complete the advertised assistant capability — scope expansion, rejected |
-| P3 | Secondary provider, richer analytics and operational automation | Improve resilience and maturity after core correctness |
+| Priority | Work | Status | Why |
+| --- | --- | --- | --- |
+| P0 | Fix Worker build blockers and D1 typing | **Done** | Cannot safely deploy unverified builds |
+| P0 | Restore test infrastructure | **Done** | 57/57 D1-backed tests in 9 files |
+| P0 | Remove PostgreSQL adapter | **Done** | D1-only `Env.DB`; `pg` and `Pool` removed |
+| P1 | Consolidate frontend polling / status logic | Open | Reduce redundant calls and misleading status (marked "needs hardening" in §2.2/§5) |
+| P1 | Verify queue idempotency, retry, rate limiting | **Done** | Token bucket is wired into the Telegram send path |
+| P1 | Harden provider validation and failure behaviour | **Done** | `fetchWithTimeout`, 3-attempt backoff, circuit-breaker |
+| P1 | CI pipeline, secrets and production configuration | Open | No workflow files; `wrangler.toml` `database_id` is a local placeholder |
+| P2 | Multi-currency data model and API | Rejected | Scope expansion; would need a deliberate data model and UI |
+| P2 | Named timezone-aware snapshots | Rejected | Scope expansion; no API contract defined |
+| P2 | WhatsApp channel | Rejected | Scope expansion; needs credentials and template approval |
+| P2 | Constrained AI Q&A and quotas | Rejected | Scope expansion; keyword routing remains |
+| P3 | Secondary provider, richer analytics, operational automation | Later | Improve resilience after core correctness |
 
 ---
 
