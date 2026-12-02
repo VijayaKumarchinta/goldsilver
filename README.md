@@ -1,6 +1,8 @@
 # GoldSilver Bot
 
-A multi-user Telegram bot that delivers live gold and silver prices for India (INR) to anyone who subscribes, with an AI layer for grounded market commentary, anomaly alerts and natural-language questions. It runs as a production service on Render, backed by PostgreSQL, with a read-only live dashboard.
+A multi-user Telegram bot that delivers live gold and silver prices for India (INR) to anyone who subscribes, with an AI layer for grounded market commentary, anomaly alerts and natural-language questions. It deploys as a single Cloudflare Worker with D1 and Pages: no external cron, no always-on machine, free tier.
+
+> **One deployment.** [`worker/README.md`](worker/README.md) is the deployment guide. The `backend/` tree is the original Python service, kept as a reference implementation; it is not deployed, and the sections below describe that design.
 
 Anyone can open the bot, tap **Start**, pick what they want to receive, and stop at any time. Groups and channels are supported the same way.
 
@@ -18,7 +20,7 @@ Anyone can open the bot, tap **Start**, pick what they want to receive, and stop
 6. [Telegram integration](#6-telegram-integration)
 7. [API](#7-api)
 8. [Configuration](#8-configuration)
-9. [Deploy to Render](#9-deploy-to-render)
+9. [Deployment](#9-deployment)
 10. [Run locally](#10-run-locally)
 11. [Operations and runbook](#11-operations-and-runbook)
 12. [Security and privacy](#12-security-and-privacy)
@@ -36,9 +38,9 @@ Anyone can open the bot, tap **Start**, pick what they want to receive, and stop
 | `/start` | Welcome message and one-tap setup | 🛠️ |
 | `/subscribe` | Choose metals (gold, silver, both) and cadence | 🛠️ |
 | `/price` | Instant current price per gram and per 10 g, with day change | 🛠️ |
-| `/settings` | Change metals, cadence, alert sensitivity, quiet hours | 🛠️ |
+| `/settings` | Change metals, cadence and alert sensitivity | 🛠️ |
 | `/ask <question>` | Ask about stored prices, e.g. "silver at yesterday's close?" | 🛠️ |
-| `/stop` | Unsubscribe and delete the subscription record | 🛠️ |
+| `/stop` | Unsubscribe (kept so `/start` can re-enable it) | 🛠️ |
 | `/help` | Command list | 🛠️ |
 
 **Cadences a user can choose:**
@@ -57,7 +59,7 @@ All prices are INR, shown per gram and per 10 g, with the upstream reading time.
 ### 2.1 Architecture
 
 ```text
-                        ┌────────────────────────────── Render ──────────────────────────────┐
+                        ┌──────────────────── Python service (reference) ─────────────────────┐
                         │                                                                    │
  gold-api.com ──poll──► │  Ingestion ─► validate ─► price_snapshots ─┐                       │
    (every 20 s)         │                                            │                       │
@@ -95,7 +97,7 @@ All prices are INR, shown per gram and per 10 g, with the upstream reading time.
 | **Webhook, not long polling** | Telegram pushes updates to the service, so a production web service needs no extra polling loop. Never run webhook and `getUpdates` together |
 | **PostgreSQL as the queue** | One datastore to operate. `SKIP LOCKED` gives safe concurrent claiming without Redis |
 | **One job per chat per slot, with a unique key** | A slot cannot be enqueued twice for the same chat, so scheduler restarts and overlapping deploys do not create duplicates at the queue level |
-| **Leader lock on the scheduler** | Render deploys briefly overlap two instances. A Postgres advisory lock ensures only one runs the 20 s poll and slot jobs |
+| **Leader lock on the scheduler** | A deploy briefly overlaps two instances. A Postgres advisory lock ensures only one runs the 20 s poll and slot jobs |
 | **Generate once per slot, send many** | The AI commentary and formatted text are built once per `(slot, metals)` group and reused for every subscriber. Cost and latency do not grow with user count |
 | **Rate limiting inside the sender** | Staying under Telegram's limits is cheaper than recovering from 429s |
 | **Prices in, never trusted out** | The model receives verified figures and its output is checked against them (see §5) |
@@ -140,9 +142,7 @@ CREATE TABLE subscriptions (
   cadence          TEXT NOT NULL DEFAULT 'hourly'
                    CHECK (cadence IN ('10m','hourly','open_close','alerts_only')),
   alert_z          REAL,                 -- per-user sensitivity, NULL = global default
-  quiet_start      TIME,                 -- local quiet hours, optional
-  quiet_end        TIME,
-  enabled          BOOLEAN NOT NULL DEFAULT true,
+  enabled          BOOLEAN NOT NULL DEFAULT true,   -- /stop sets false, /start sets true
   updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -260,26 +260,27 @@ The answer is composed from tool results and passes the same number verifier. Li
 ### 6.1 Create the bot
 
 1. In Telegram, open **@BotFather**, send `/newbot`, and follow the prompts.
-2. Copy the token and store it **only** in Render's environment settings (never in the repo or in chat).
+2. Copy the token and store it **only** as a deployment secret (never in the repo or in chat).
 3. Optionally set the command list with `/setcommands` in BotFather.
 
 ### 6.2 Register the webhook
 
-Once the service is live on Render, register the webhook with a secret token. Run this from your own terminal and replace the placeholders:
+After deploying the Worker, register the webhook once:
 
 ```bash
-curl -sS "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \
-  -d "url=https://<your-service>.onrender.com/telegram/webhook/<WEBHOOK_PATH_SECRET>" \
-  -d "secret_token=<TELEGRAM_WEBHOOK_SECRET>" \
-  -d "allowed_updates=[\"message\",\"callback_query\",\"my_chat_member\"]"
+cd worker
+TELEGRAM_BOT_TOKEN=... \
+WEBHOOK_URL=https://goldbot-api.<subdomain>.workers.dev \
+TELEGRAM_WEBHOOK_SECRET=... \
+  npm run webhook:set
 ```
 
-Telegram then sends the secret in the `X-Telegram-Bot-Api-Secret-Token` header on every update. The endpoint rejects any request where it is missing or wrong. 🛠️ (the service can also call `setWebhook` itself on startup when `AUTO_SET_WEBHOOK=1`).
+Telegram then sends the secret in the `X-Telegram-Bot-Api-Secret-Token` header on every update. The endpoint rejects any request where it is missing or wrong.
 
 ### 6.3 Chat types
 
 - **Private chats:** the user controls their own subscription.
-- **Groups and supergroups:** only group admins may change settings (checked with `getChatMember`). Groups are limited to about 20 messages per minute, so group subscriptions are restricted to `hourly`, `open_close` and `alerts_only`.
+- **Groups and supergroups:** the subscription belongs to the chat, so any member can change it with the buttons. The Worker does not call `getChatMember` and does not restrict cadence per chat type; the sweep spreads sends across ticks, which keeps a busy group inside Telegram's rate limit.
 - **`my_chat_member` updates:** when a user blocks the bot or the bot is removed, the chat is marked `blocked` or `left` and its subscription disabled.
 
 ---
@@ -291,13 +292,14 @@ Telegram then sends the secret in the `X-Telegram-Bot-Api-Secret-Token` header o
 | `POST /telegram/webhook/<path_secret>` | Secret header | Telegram updates | 🛠️ |
 | `GET /api/prices/latest` | Public | Current snapshot, `open_per_10g`, feed state | ✅ |
 | `GET /api/prices/chart/<1D\|7D\|30D>` | Public | Chart series | ✅ |
-| `GET /api/health/live` | Public | Process is up (Render health check) | 🛠️ |
-| `GET /api/health/ready` | Public | Database reachable and feed not stale | 🛠️ |
+| `GET /api/health/live` | Public | Process is up (platform health check) | 🛠️ |
+| `GET /api/health/ready` | Public | Database reachable and feed not stale (503 otherwise) | ✅ |
 | `GET /api/health` | Public | Feed health summary | ✅ |
-| `GET /api/logs` | **Admin token** | Delivery status and recent jobs | ✅ (🛠️ add auth) |
-| `GET /api/admin/stats` | **Admin token** | Subscribers, queue depth, fallback rate | 🛠️ |
+| `GET /api/logs` | Public, redacted | Delivery status and recent jobs; usernames and chat ids only with `X-Admin-Token` | ✅ |
+| `GET /api/admin/stats` | **Admin token** | Subscribers, queue depth, fallback rate | ✅ |
+| `GET /api/telegram/health` | **Admin token** | Bot identity and secret status | ✅ |
 
-Socket.IO event `price_update` pushes each valid snapshot to dashboards. `/api/logs` contains chat ids, so it must not be public in a multi-user deployment.
+The deployed Worker serves `/api/prices/latest`, `/api/prices/history`, `/api/prices/chart/<range>`, `/api/prices/purity`, `/api/logs`, `/api/admin/stats`, `/api/telegram/health`, `/api/telegram/webhook`, `/api/health/ready` and `/health`; the dashboard polls the latest-price route every 60 seconds. `/api/logs` is readable without a token because the dashboard is a public page, but it omits usernames and chat ids for unauthenticated callers.
 
 ---
 
@@ -310,10 +312,10 @@ Socket.IO event `price_update` pushes each valid snapshot to dashboards. `/api/l
 | `TELEGRAM_BOT_TOKEN` | Yes | Bot token |
 | `TELEGRAM_WEBHOOK_SECRET` | Yes 🛠️ | Value Telegram echoes in the secret header |
 | `WEBHOOK_PATH_SECRET` | Yes 🛠️ | Unguessable path segment for the webhook URL |
-| `ADMIN_TOKEN` | Yes 🛠️ | Protects `/api/logs` and `/api/admin/*` |
+| `ADMIN_TOKEN` | Yes | Unlocks identity fields in `/api/logs` and protects `/api/admin/*` |
 | `TELEGRAM_CHAT_ID` | No | Optional default or admin chat for operational alerts |
 | `AUTO_SET_WEBHOOK` | No | `1` to register the webhook on startup |
-| `PUBLIC_BASE_URL` | With `AUTO_SET_WEBHOOK` | Your Render URL |
+| `PUBLIC_BASE_URL` | With `AUTO_SET_WEBHOOK` | Public base URL of the deployment |
 | `UPDATE_INTERVAL_MINUTES` | No | Base cadence for `10m`, default `10` |
 | `FEED_STALE_SECONDS` | No | Default `300` |
 | `MIN_USD_INR` / `MAX_USD_INR` | No | Default `50` / `150`; quotes outside are rejected |
@@ -322,83 +324,52 @@ Socket.IO event `price_update` pushes each valid snapshot to dashboards. `/api/l
 | `SEND_RATE_PER_SEC` | No 🛠️ | Global send rate, default `25` |
 | `AI_MESSAGE_ENABLED` | No | `1`/`true`/`yes` enables AI features |
 | `LLM_PROVIDER`, `LLM_MODEL` | With AI 🛠️ | Model provider and model |
-| `LLM_API_KEY` | With AI 🛠️ | Provider key, set in Render, never committed |
+| `LLM_API_KEY` | With AI 🛠️ | Provider key, supplied as a secret, never committed |
 | `ANOMALY_Z_THRESHOLD` | No 🛠️ | Default sensitivity for alerts |
 | `ASK_DAILY_LIMIT` | No 🛠️ | `/ask` questions per user per day |
 
-Set secrets in the Render dashboard (mark them `sync: false` in the Blueprint). Do not paste tokens or keys into chats, issues or commits.
+Secrets are never values in the repository: the Worker reads them from `wrangler secret put`, and the reference service reads them from its environment. Do not paste tokens or keys into chats, issues or commits.
 
 ---
 
-## 9. Deploy to Render
+## 9. Deployment
 
-### 9.1 Choose a plan that fits "live for anyone"
+There is one deployment: a Cloudflare Worker with a D1 database and a Pages site.
+It needs no always-on machine and no external cron. [`worker/README.md`](worker/README.md)
+has the full sequence — create the database, apply migrations, deploy, set the
+secrets, then register the webhook once.
 
-This service must stay awake: it receives webhooks, polls every 20 s, and sends on a schedule. Render's own documentation says Free web services spin down after 15 minutes without inbound traffic, take about a minute to wake, may restart at any time, and have an ephemeral filesystem. Free Postgres expires 30 days after creation and has no backups. For a public bot:
+| Piece | Where it runs |
+| --- | --- |
+| Bot, automation loop, API | Cloudflare Worker, `scheduled()` every minute |
+| State and delivery queue | D1 |
+| Dashboard | Cloudflare Pages |
 
-- Use a **paid always-on web service** (the smallest paid instance is enough to start).
-- Use a **paid Render Postgres** instance so the database does not expire and backups are available.
-- A free instance is fine for a private demo or testing only. Check current plans and prices on Render's pricing page before you choose.
-
-### 9.2 Blueprint (`render.yaml`)
-
-```yaml
-databases:
-  - name: gold-silver-db
-    plan: basic-256mb          # paid tier: no 30-day expiry
-    databaseName: goldbot
-
-services:
-  - type: web
-    name: goldsilver-bot
-    runtime: python
-    plan: starter              # always-on
-    rootDir: backend
-    buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn -w 1 --threads 100 -b 0.0.0.0:$PORT wsgi:app
-    healthCheckPath: /api/health/live
-    autoDeploy: true
-    envVars:
-      - key: DATABASE_URL
-        fromDatabase:
-          name: gold-silver-db
-          property: connectionString
-      - key: SECRET_KEY
-        generateValue: true
-      - key: TELEGRAM_BOT_TOKEN
-        sync: false
-      - key: TELEGRAM_WEBHOOK_SECRET
-        generateValue: true
-      - key: WEBHOOK_PATH_SECRET
-        generateValue: true
-      - key: ADMIN_TOKEN
-        generateValue: true
-      - key: PUBLIC_BASE_URL
-        sync: false
-      - key: AUTO_SET_WEBHOOK
-        value: "1"
-      - key: AI_MESSAGE_ENABLED
-        value: "0"
-```
-
-Notes:
-
-- **One gunicorn worker** (`-w 1`) with threads: Socket.IO needs all of a client's connections on the same worker, and the scheduler must run once. Install `simple-websocket` so WebSocket works under threads. To scale beyond one process later, add a Redis message queue for Socket.IO and move the scheduler and dispatcher into a separate Render background worker.
-- `wsgi.py` exposes the Flask `app` and starts the scheduler after acquiring the leader lock. 🛠️
-- Commit `frontend/dist` (built SPA) so the backend can serve it.
-
-### 9.3 First deploy checklist
-
-1. Push the repo and create a Blueprint on Render from `render.yaml`.
-2. Set `TELEGRAM_BOT_TOKEN` and `PUBLIC_BASE_URL` in the dashboard.
-3. Deploy. Confirm `GET /api/health/ready` returns OK.
-4. Confirm the webhook is registered (`getWebhookInfo` shows your URL and no recent error).
-5. Open the bot in Telegram, send `/start`, then `/price`.
-6. Subscribe a second test account and confirm each gets exactly one message per slot.
+The two cron triggers are `* * * * *` (tick, fan-out, send) and `0 0 * * *`
+(retention). A slot key is claimed by inserting it into `slots`, so a repeated
+tick cannot send twice.
 
 ---
 
 ## 10. Run locally
+
+The Worker:
+
+```bash
+cd worker
+npm install
+npm run db:local        # apply migrations to the local D1
+npm run dev             # http://127.0.0.1:8787
+npm test
+```
+
+To fire a tick without waiting for the clock:
+
+```bash
+curl "http://127.0.0.1:8787/__scheduled?cron=*+*+*+*+*"
+```
+
+The reference Python service:
 
 ```bash
 python -m venv .venv
@@ -409,7 +380,7 @@ cd backend
 python run.py
 ```
 
-Local runs use `localhost/goldbot` and **do not** touch Render's database unless you override `DATABASE_URL`. Telegram cannot reach `localhost`, so test webhooks with a tunnel (for example `cloudflared` or `ngrok`) and set `PUBLIC_BASE_URL` to the tunnel URL, or temporarily use a separate test bot with long polling. Never run webhook and long polling on the same bot.
+Local runs use `localhost/goldbot` and **do not** touch a deployed database unless you override `DATABASE_URL`. Telegram cannot reach `localhost`, so test webhooks with a tunnel (for example `cloudflared` or `ngrok`) and set `PUBLIC_BASE_URL` to the tunnel URL, or temporarily use a separate test bot with long polling. Never run webhook and long polling on the same bot.
 
 ---
 
@@ -424,14 +395,14 @@ Local runs use `localhost/goldbot` and **do not** touch Render's database unless
 | Failed or dead jobs | `/api/admin/stats` | Dead jobs are mostly blocked users |
 | AI fallback rate | `ai_generations` | Low and stable |
 | Webhook errors | Telegram `getWebhookInfo` → `last_error_message` | Empty |
-| Process restarts | Render logs and events | Rare |
+| Process restarts | Deployment logs | Rare |
 
 ### 11.2 Common problems
 
 | Symptom | Likely cause | Action |
 | --- | --- | --- |
 | Bot silent on commands | Webhook not set, wrong secret, or service asleep | Check `getWebhookInfo`; confirm an always-on plan; re-run `setWebhook` |
-| No scheduled messages | Process down, or leader lock held by a dead instance | Check Render logs; locks release when the connection drops |
+| No scheduled messages | Process down, or leader lock held by a dead instance | Check the deployment logs; locks release when the connection drops |
 | Many `retry` jobs | Telegram 429 | Lower `SEND_RATE_PER_SEC`; check cadence mix |
 | Dashboard shows "stale" | gold-api.com down or rate limited | Wait; the app serves the last good quote up to `FEED_STALE_SECONDS`, then the last saved snapshot |
 | Duplicate message | Lease reclaim after a crash mid-send | Expected under at-least-once delivery |
@@ -439,17 +410,17 @@ Local runs use `localhost/goldbot` and **do not** touch Render's database unless
 
 ### 11.3 Deploy safety
 
-Render may run old and new instances briefly in parallel during a deploy. The advisory lock keeps the scheduler single, and the queue's unique key and `SKIP LOCKED` keep the dispatcher safe.
+A deploy may briefly run old and new instances in parallel. The advisory lock keeps the scheduler single, and the queue's unique key and `SKIP LOCKED` keep the dispatcher safe.
 
 ---
 
 ## 12. Security and privacy
 
 - **Webhook authenticity:** secret path plus `X-Telegram-Bot-Api-Secret-Token` check. Requests failing either get `403`.
-- **Secrets:** bot token, webhook secrets, admin token and LLM key live only in Render's environment. Revoke a leaked bot token in @BotFather immediately.
-- **Admin surface:** `/api/logs` and `/api/admin/*` require `ADMIN_TOKEN`. They expose chat ids and must never be public.
+- **Secrets:** bot token, webhook secrets, admin token and LLM key live only in the deployment environment. Revoke a leaked bot token in @BotFather immediately.
+- **Admin surface:** `/api/admin/*` and `/api/telegram/health` require `ADMIN_TOKEN`. `/api/logs` is public but redacted: identity fields are only returned to a caller holding the token.
 - **Data minimisation:** store `chat_id`, chat type, optional username, language and preferences. No phone numbers, message history or free-text user content beyond `/ask` questions, which are not stored beyond the audit row without the text.
-- **`/stop` means delete:** removes the subscription and marks the chat `left`.
+- **`/stop` disables delivery:** marks the chat `left` and sets `enabled = 0`; `/start` re-enables it.
 - **Abuse controls:** per-chat command throttle, `/ask` daily cap, group settings limited to admins.
 - **Input handling:** all SQL is parameterised; the model never produces SQL; user text is escaped before being placed in MarkdownV2.
 - **Disclaimer:** prices are indicative global spot converted to INR and AI commentary is descriptive. Neither is investment advice or a jeweller's rate.
@@ -524,7 +495,11 @@ backend/
 frontend/
   src/                             # Vue 3 + ECharts dashboard (read-only)
   dist/                            # built SPA, committed
-render.yaml
+worker/                            # the deployment: Cloudflare Worker + D1
+  src/                             # routes, automation loop, queue, bot, AI
+  migrations/0001_init.sql         # D1 schema
+  test/                            # vitest
+  README.md                        # deployment guide
 ```
 
 ---
@@ -534,7 +509,7 @@ render.yaml
 - **Single price source.** gold-api.com only. A brief failure (for example HTTP 429) serves the last good quote for up to `FEED_STALE_SECONDS`; after that the service falls back to the last saved snapshot and flags the feed stale. A longer outage stops live updates.
 - **Not MCX.** Prices are global spot converted to INR. They can differ from MCX futures and from retail jeweller rates.
 - **At-least-once delivery.** Rare duplicates are possible after a crash mid-send.
-- **Single process.** Web, scheduler and dispatcher share one Render instance. If it is down, everything is down. Splitting into a worker and adding Redis is the scaling path.
+- **Single process.** Web, scheduler and dispatcher share one instance. If it is down, everything is down. Splitting into a worker and adding Redis is the scaling path.
 - **Telegram throughput.** Large audiences cannot all receive frequent updates (see §13).
 - **AI is advisory.** Commentary and alerts describe stored data and can be wrong in framing even when the numbers are verified.
 - **Telegram only.** The `Sender` interface allows another channel later; none is implemented.
@@ -546,8 +521,8 @@ render.yaml
 | Phase | Deliverable |
 | --- | --- |
 | 1. Multi-user core | `telegram_chats` and `subscriptions`, webhook endpoint with secret check, `/start /subscribe /price /stop`, fan-out with unique keys |
-| 2. Production hardening | Rate limiter, 403 handling, leader lock, `/api/health/live` and `/ready`, admin auth on `/api/logs`, tests for queue and formatter |
-| 3. Render production | Paid always-on service and database, Blueprint, webhook registration, backups on, monitoring of `/api/admin/stats` |
+| 2. Production hardening | Rate limiter, 403 handling, leader lock, `/api/health/ready`, redacted `/api/logs`, unit and D1 integration tests |
+| 3. Cloudflare production | Worker, D1 migrations, webhook registration, Pages deploy, monitoring of `/api/admin/stats` |
 | 4. AI layer | LLM client behind `generator.py`, verifier, `ai_generations` audit, commentary once per slot |
 | 5. Alerts and Q&A | z-score anomaly alerts with cooldown, `/ask` with read-only tools and daily cap |
-| 6. Scale and resilience | Background worker split, Redis for Socket.IO, second price provider for failover |
+| 6. Scale and resilience | Second price provider for failover, and a push channel to replace the 60-second poll |

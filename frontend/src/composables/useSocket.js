@@ -1,46 +1,57 @@
 import { ref, shallowRef } from 'vue'
-import { io } from 'socket.io-client'
 
-const apiBase = import.meta.env.VITE_API_BASE || '/api'
-const socketOrigin = new URL(apiBase, window.location.origin).origin
+// Cloudflare Workers cannot host a Socket.IO server, and the price source only
+// refreshes every 30 seconds, so the dashboard polls the REST endpoint once a
+// minute instead. The returned shape is unchanged: `latest` is the snapshot and
+// `connected` is whether the last read succeeded.
 
-// One shared connection for the whole app. The dashboard only listens to the
-// server's broadcast; it never pushes prices back.
-const socket = io(socketOrigin, {
-  transports: ['websocket', 'polling'],
-  autoConnect: true,
-  reconnection: true,
-  reconnectionAttempts: 10,
-  reconnectionDelay: 1000,
-  timeout: 20000,
-})
+const apiBase = (import.meta.env.VITE_API_BASE || '/api').replace(/\/+$/, '')
+const POLL_MS = 60_000
 
 const latest = shallowRef(null)
-const connected = ref(socket.connected)
+const connected = ref(false)
 const error = ref(null)
 
-// Listeners are registered once, when this module loads, so an event emitted
-// before a component mounts is not missed.
-socket.on('connect', () => {
-  connected.value = true
-  error.value = null
-})
+let timer = null
 
-socket.on('disconnect', () => {
-  connected.value = false
-})
+async function poll() {
+  try {
+    const response = await fetch(`${apiBase}/prices/latest`, {
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+    })
+    if (!response.ok) {
+      throw new Error(`Price feed failed (${response.status})`)
+    }
+    // The REST body already carries gold/silver, fx, market_open and feed, and
+    // useApi's normaliser accepts it as-is.
+    latest.value = await response.json()
+    connected.value = true
+    error.value = null
+  } catch (e) {
+    connected.value = false
+    error.value = e?.message ?? 'Price feed unavailable'
+  }
+}
 
-socket.on('price_update', (snapshot) => {
-  if (!snapshot) return
-  latest.value = snapshot
-  error.value = null
-})
+function start() {
+  if (timer) return
+  poll()
+  timer = setInterval(poll, POLL_MS)
+}
 
-socket.on('connect_error', (err) => {
-  connected.value = false
-  error.value = err?.message || 'Socket connection failed'
-})
+// A single poller for the whole app, started when the module loads — the same
+// lifecycle the shared socket connection had.
+start()
+
+// Refresh immediately when the tab becomes visible again, so a backgrounded
+// dashboard does not show an hour-old price.
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') poll()
+  })
+}
 
 export function useSocket() {
-  return { socket, latest, connected, error }
+  return { latest, connected, error }
 }

@@ -4,6 +4,11 @@ This document describes what happens from the moment the process starts to the
 moment a dashboard client sees a fresh gold/silver price, and every 10
 minutes when Telegram receives a delivery.
 
+> **Superseded.** This traces the reference Python service in `backend/`, which
+> is not deployed. The deployed Worker runs the same flow through
+> `worker/src/automation/tick.ts` and `worker/src/queue/dispatch.ts`; see
+> [`worker/README.md`](worker/README.md).
+
 ---
 
 ## 1. Start the process
@@ -262,10 +267,10 @@ There is no polling of `/api/prices/latest` for live prices.
    +-- /api/logs shows sent/failed + retry status
 ```
 
-> **Database target:** local development and Render use different
-> `DATABASE_URL` values. Inspect which host a script connects to before running
-> a reset or cleanup; a local script does not touch production unless the
-> production URL is explicitly exported.
+> **Database target:** every script reads `DATABASE_URL`, and local development
+> points at `localhost/goldbot`. Inspect the value a script resolves before
+> running a reset or cleanup; a local script does not touch another database
+> unless that URL is explicitly exported.
 
 ## 10. Connection, sockets, data passing, and storage
 

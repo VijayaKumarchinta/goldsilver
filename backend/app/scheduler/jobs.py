@@ -75,7 +75,7 @@ _UPDATE_LOCK_KEY = 728419003
 def _acquire_update_lock():
     """Hold a session lock so only one worker runs the periodic tick.
 
-    APScheduler's max_instances only serialises jobs inside one process. A second worker process or a manual ``run_hourly.py`` invocation would otherwise race the same slot; the database is the shared clock.
+    APScheduler's max_instances only serialises jobs inside one process. A second worker process or a manually triggered run would otherwise race the same slot; the database is the shared clock.
     """
     conn = get_db()
     try:

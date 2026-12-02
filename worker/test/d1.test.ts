@@ -1,0 +1,148 @@
+import { env } from "cloudflare:workers";
+import { beforeEach, describe, expect, it } from "vitest";
+
+import { claimSlot } from "../src/automation/tick.js";
+import { handleUpdate } from "../src/bot/router.js";
+import { loadSnapshot, saveSnapshot } from "../src/market/store.js";
+import { claimJobs, enqueue, enqueueForCadence, reclaimStale } from "../src/queue/jobs.js";
+import type { Env } from "../src/env.js";
+import { snapshot } from "./fixtures.js";
+
+const workerEnv = env as unknown as Env;
+const db = workerEnv.DB;
+
+async function reset(): Promise<void> {
+  for (const table of ["jobs", "slots", "subscriptions", "chats", "snapshots", "telegram_updates", "live_quote"]) {
+    await db.prepare(`DELETE FROM ${table}`).run();
+  }
+}
+
+async function addChat(chatId: number, cadence = "10m", enabled = 1): Promise<void> {
+  const now = new Date().toISOString();
+  await db.prepare(
+    `INSERT INTO chats (chat_id, chat_type, status, created_at) VALUES (?, 'private', 'active', ?)`,
+  ).bind(chatId, now).run();
+  await db.prepare(
+    `INSERT INTO subscriptions (chat_id, metals, cadence, enabled, updated_at)
+     VALUES (?, '["gold","silver"]', ?, ?, ?)`,
+  ).bind(chatId, cadence, enabled, now).run();
+}
+
+beforeEach(reset);
+
+describe("slot idempotency", () => {
+  it("lets exactly one invocation own a slot key", async () => {
+    const now = new Date("2026-12-02T05:10:00.000Z");
+    expect(await claimSlot(workerEnv, "periodic:10m:2026-12-02T05:10:00.000Z", now)).toBe(true);
+    // Every later tick inside the same slot must lose.
+    expect(await claimSlot(workerEnv, "periodic:10m:2026-12-02T05:10:00.000Z", now)).toBe(false);
+    // A different slot is independent.
+    expect(await claimSlot(workerEnv, "periodic:10m:2026-12-02T05:20:00.000Z", now)).toBe(true);
+  });
+});
+
+describe("snapshot persistence", () => {
+  it("keeps the market state recorded at the boundary", async () => {
+    const id = await saveSnapshot(workerEnv, { ...snapshot, market_open: false }, "market_close");
+    const loaded = await loadSnapshot(workerEnv, id);
+    // A close notice must not be rebuilt as "market open".
+    expect(loaded?.market_open).toBe(false);
+  });
+});
+
+describe("enqueue", () => {
+  it("cannot queue the same slot twice for one chat", async () => {
+    await addChat(1);
+    const id = await saveSnapshot(workerEnv, snapshot, "periodic_update");
+    const params = { chatId: 1, snapshotId: id, kind: "periodic", slotKey: "periodic:10m:x" };
+
+    expect(await enqueue(workerEnv, params)).toBe(true);
+    expect(await enqueue(workerEnv, params)).toBe(false);
+
+    const count = await db.prepare("SELECT COUNT(*) AS n FROM jobs").first<{ n: number }>();
+    expect(count?.n).toBe(1);
+  });
+
+  it("fans out to active subscribers of the cadence only", async () => {
+    await addChat(1, "10m");
+    await addChat(2, "hourly");
+    await addChat(3, "10m", 0);
+    const id = await saveSnapshot(workerEnv, snapshot, "periodic_update");
+
+    expect(await enqueueForCadence(workerEnv, "10m", id, "periodic", "periodic:10m:y")).toBe(1);
+  });
+});
+
+describe("claim", () => {
+  it("increments attempts and takes each job once", async () => {
+    await addChat(1);
+    const id = await saveSnapshot(workerEnv, snapshot, "periodic_update");
+    await enqueue(workerEnv, { chatId: 1, snapshotId: id, kind: "periodic", slotKey: "s1" });
+
+    const first = await claimJobs(workerEnv, 10);
+    expect(first).toHaveLength(1);
+    expect(first[0].attempts).toBe(1);
+
+    // A second sweep inside the lease sees nothing: the job is 'sending'.
+    expect(await claimJobs(workerEnv, 10)).toHaveLength(0);
+  });
+
+  it("reclaims a job whose lease expired", async () => {
+    await addChat(1);
+    const id = await saveSnapshot(workerEnv, snapshot, "periodic_update");
+    await enqueue(workerEnv, { chatId: 1, snapshotId: id, kind: "periodic", slotKey: "s1" });
+    await claimJobs(workerEnv, 10);
+
+    // While the lease is live the sweep must not take the job away from the
+    // sender that owns it, even though it is no longer pending.
+    const later = new Date(Date.now() + 10 * 60 * 1000);
+    expect(await claimJobs(workerEnv, 10, later)).toHaveLength(0);
+
+    // Releasing the expired lease is a separate, explicit step.
+    await reclaimStale(workerEnv, later);
+    const reclaimed = await claimJobs(workerEnv, 10, later);
+    expect(reclaimed).toHaveLength(1);
+    expect(reclaimed[0].attempts).toBe(2);
+  });
+});
+
+describe("webhook", () => {
+  function message(updateId: number, text: string) {
+    return {
+      update_id: updateId,
+      message: {
+        chat: { id: 555, type: "private" },
+        from: { username: "tester", language_code: "en" },
+        text,
+      },
+    };
+  }
+
+  it("ignores a redelivered update id", async () => {
+    await handleUpdate(workerEnv, message(1, "/start"));
+    await handleUpdate(workerEnv, message(2, "/stop"));
+
+    let row = await db.prepare("SELECT enabled FROM subscriptions WHERE chat_id = 555").first<{ enabled: number }>();
+    expect(row?.enabled).toBe(0);
+
+    // Same id, different text: Telegram retrying must not be processed again.
+    await handleUpdate(workerEnv, message(2, "/start"));
+    row = await db.prepare("SELECT enabled FROM subscriptions WHERE chat_id = 555").first<{ enabled: number }>();
+    expect(row?.enabled).toBe(0);
+  });
+
+  it("re-enables a stopped subscription on /start", async () => {
+    await handleUpdate(workerEnv, message(10, "/stop"));
+    await handleUpdate(workerEnv, message(11, "/start"));
+
+    const row = await db.prepare(
+      "SELECT enabled, cadence FROM subscriptions WHERE chat_id = 555",
+    ).first<{ enabled: number; cadence: string }>();
+    expect(row?.enabled).toBe(1);
+
+    const chat = await db.prepare("SELECT status FROM chats WHERE chat_id = 555").first<{
+      status: string;
+    }>();
+    expect(chat?.status).toBe("active");
+  });
+});

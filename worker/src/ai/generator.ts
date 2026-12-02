@@ -1,0 +1,133 @@
+// The AI automation contract: given a snapshot and an event kind, return the
+// text to send. Every failure path ends at the template message, because a
+// missed price update is worse than a plain one.
+
+import { flag } from "../env.js";
+import type { Env } from "../env.js";
+import { formatAlertMessage, formatPriceMessage } from "../format/message.js";
+import type { Snapshot } from "../market/snapshot.js";
+import { round2 } from "../db.js";
+import { chatCompletion, resolveConfig, type ChatMessage } from "./llm.js";
+import { verifyCommentary } from "./verifier.js";
+
+const SUPPORTED_PROVIDERS = new Set(["zai", "ollama", "openai_compatible"]);
+
+export interface GeneratedText {
+  text: string;
+  outcome: "ai_sent" | "ai_fallback";
+  reason?: string;
+}
+
+function number(value: number | undefined): string {
+  return typeof value === "number" ? round2(value).toFixed(2) : "";
+}
+
+function buildPrompt(snapshot: Snapshot, kind: string): ChatMessage[] {
+  const gold = snapshot.metals.XAU;
+  const silver = snapshot.metals.XAG;
+
+  const system =
+    "You are a concise market-commentary assistant. Answer in at most two " +
+    "sentences in plain English. Use only the figures in the payload below; " +
+    "do not invent numbers, do not mention sources, and do not offer advice. " +
+    "If a figure is missing, say so briefly.";
+
+  const lines = [
+    gold
+      ? `Gold 24K: INR ${number(gold.inr_per_gram)}/g, INR ${number(gold.inr_per_10g)}/10g`
+      : "Gold 24K: INR not available",
+    silver
+      ? `Silver 999: INR ${number(silver.inr_per_gram)}/g, INR ${number(silver.inr_per_10g)}/10g`
+      : "Silver 999: INR not available",
+    `USD/INR: ${number(snapshot.fx.USD_INR)}`,
+    `Quote time: ${snapshot.captured_at}`,
+  ];
+
+  return [
+    { role: "system", content: system },
+    {
+      role: "user",
+      content:
+        `Current figures:\n${lines.join("\n")}\n\n` +
+        `Give one short sentence of market commentary for a ${kind} update.`,
+    },
+  ];
+}
+
+export async function generateText(
+  env: Env,
+  snapshot: Snapshot,
+  kind: string,
+  slotKey: string,
+  payload: Record<string, unknown> = {},
+): Promise<GeneratedText> {
+  // The tick stores the anomaly that caused an alert; without reading it back,
+  // every alert said only "Price move detected" and dropped the actual move.
+  const alertReason =
+    typeof payload.reason === "string" && payload.reason.trim()
+      ? payload.reason
+      : "Price move detected";
+
+  const fallback = (reason: string): GeneratedText => ({
+    text:
+      kind === "alert"
+        ? formatAlertMessage(alertReason, snapshot)
+        : formatPriceMessage(snapshot, kind, {
+            // The next-update line must match the slot this job belongs to, so
+            // an hourly subscriber is not told to expect another message in ten
+            // minutes.
+            intervalMinutes: slotKey.includes(":hourly:")
+              ? 60
+              : Number(env.UPDATE_INTERVAL_MINUTES ?? 10),
+          }),
+    outcome: "ai_fallback",
+    reason,
+  });
+
+  if (!flag(env.AI_MESSAGE_ENABLED)) return fallback("ai_message_disabled");
+
+  const config = resolveConfig(env);
+  if (!SUPPORTED_PROVIDERS.has(config.provider)) {
+    return fallback(`provider_not_supported:${config.provider}`);
+  }
+  if (!config.model) return fallback("model_not_configured");
+
+  try {
+    const { text, latencyMs } = await chatCompletion(env, buildPrompt(snapshot, kind), {
+      temperature: 0.2,
+      maxTokens: 220,
+    });
+
+    const verdict = verifyCommentary(text, snapshot);
+    if (!verdict.passed) {
+      await recordGeneration(env, slotKey, kind, "ai_fallback", verdict.error, latencyMs);
+      return fallback(verdict.error ?? "verification_failed");
+    }
+
+    await recordGeneration(env, slotKey, kind, "ai_sent", undefined, latencyMs);
+    return { text, outcome: "ai_sent" };
+  } catch (error) {
+    return fallback((error as Error).message.slice(0, 180));
+  }
+}
+
+async function recordGeneration(
+  env: Env,
+  slotKey: string,
+  kind: string,
+  outcome: "ai_sent" | "ai_fallback",
+  reason: string | undefined,
+  latencyMs: number,
+): Promise<void> {
+  const purpose = kind === "alert" ? "alert" : "commentary";
+  try {
+    await env.DB.prepare(
+      `INSERT INTO ai_generations (slot_key, purpose, outcome, reason, latency_ms, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(slotKey, purpose, outcome, reason ?? null, latencyMs, new Date().toISOString())
+      .run();
+  } catch {
+    // Bookkeeping must never block a send.
+  }
+}

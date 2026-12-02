@@ -1,0 +1,120 @@
+// Chat and subscription storage for the bot. These are the only places that
+// read or write the bot's own tables, which keeps command handlers readable.
+
+import { all, first, run } from "../db.js";
+import type { Env } from "../env.js";
+
+export type MetalName = "gold" | "silver";
+
+export interface Subscription {
+  chat_id: number;
+  metals: string[];
+  cadence: string;
+  alert_z: number | null;
+  enabled: number;
+}
+
+export async function upsertChat(
+  env: Env,
+  chatId: number,
+  chatType: string,
+  username: string | null,
+  language = "en",
+): Promise<void> {
+  const now = new Date().toISOString();
+  await run(
+    env.DB,
+    `INSERT INTO chats (chat_id, chat_type, username, language, created_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (chat_id) DO UPDATE SET
+       chat_type = excluded.chat_type,
+       username = excluded.username,
+       language = excluded.language,
+       last_seen_at = excluded.last_seen_at`,
+    chatId,
+    chatType,
+    username,
+    language,
+    now,
+    now,
+  );
+}
+
+export async function setChatStatus(env: Env, chatId: number, status: string): Promise<void> {
+  await run(
+    env.DB,
+    "UPDATE chats SET status = ?, last_seen_at = ? WHERE chat_id = ?",
+    status,
+    new Date().toISOString(),
+    chatId,
+  );
+}
+
+export async function getSubscription(env: Env, chatId: number): Promise<Subscription | null> {
+  const row = await first<{
+    chat_id: number;
+    metals: string;
+    cadence: string;
+    alert_z: number | null;
+    enabled: number;
+  }>(env.DB, "SELECT chat_id, metals, cadence, alert_z, enabled FROM subscriptions WHERE chat_id = ?", chatId);
+  if (!row) return null;
+  return { ...row, metals: parseMetals(row.metals) };
+}
+
+function parseMetals(value: string): string[] {
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((m) => typeof m === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function upsertSubscription(
+  env: Env,
+  chatId: number,
+  metals: string[],
+  cadence: string,
+  alertZ: number | null = null,
+  enabled = 1,
+): Promise<void> {
+  await run(
+    env.DB,
+    `INSERT INTO subscriptions (chat_id, metals, cadence, alert_z, enabled, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (chat_id) DO UPDATE SET
+       metals = excluded.metals,
+       cadence = excluded.cadence,
+       alert_z = excluded.alert_z,
+       enabled = excluded.enabled,
+       updated_at = excluded.updated_at`,
+    chatId,
+    JSON.stringify(metals),
+    cadence,
+    alertZ,
+    enabled,
+    new Date().toISOString(),
+  );
+}
+
+/** Reset a chat to active so /start after /stop really resubscribes. */
+export async function reactivate(env: Env, chatId: number): Promise<void> {
+  await run(env.DB, "UPDATE chats SET status = 'active' WHERE chat_id = ?", chatId);
+}
+
+export async function countByCadence(env: Env): Promise<Record<string, number>> {
+  const rows = await all<{ cadence: string; count: number }>(
+    env.DB,
+    "SELECT cadence, COUNT(*) AS count FROM subscriptions WHERE enabled = 1 GROUP BY cadence",
+  );
+  return Object.fromEntries(rows.map((row) => [row.cadence, row.count]));
+}
+
+export async function activeChatCount(env: Env): Promise<number> {
+  const row = await first<{ count: number }>(
+    env.DB,
+    "SELECT COUNT(*) AS count FROM chats WHERE status = 'active'",
+  );
+  return row?.count ?? 0;
+}

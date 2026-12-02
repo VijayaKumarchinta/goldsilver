@@ -11,6 +11,10 @@ from app.services.llm_client import build_chat_messages, create_local_llm_client
 
 IST = ZoneInfo("Asia/Kolkata")
 
+# Providers that speak the OpenAI-compatible chat-completions contract. Z.ai
+# is the hosted default; ollama remains supported for local development.
+SUPPORTED_AI_PROVIDERS = {"zai", "ollama", "openai_compatible"}
+
 log = logging.getLogger(__name__)
 
 
@@ -47,8 +51,10 @@ def _generate_ai_message(snapshot: dict, event_label: str) -> str:
         raise NotificationGenerationError("ai_message_disabled")
 
     provider = (os.getenv("LLM_PROVIDER") or "").strip().lower()
-    if provider != "ollama":
-        raise NotificationGenerationError("ai_message_provider_not_ollama")
+    if provider not in SUPPORTED_AI_PROVIDERS:
+        raise NotificationGenerationError(
+            f"ai_message_provider_not_supported: {provider or 'unset'}"
+        )
 
     model = (os.getenv("LLM_MODEL") or "").strip()
     if not model:
@@ -64,7 +70,10 @@ def _generate_ai_message(snapshot: dict, event_label: str) -> str:
         )
     except Exception as exc:
         log.warning(
-            "local LLM generation failed for %s: %s", event_label, exc
+            "LLM generation failed for %s (provider=%s): %s",
+            event_label,
+            provider,
+            exc,
         )
         raise NotificationGenerationError(
             f"ai_generation_failed: {type(exc).__name__}"

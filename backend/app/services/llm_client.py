@@ -11,6 +11,25 @@ log = logging.getLogger(__name__)
 # Defaults chosen for local testing only, never committed secrets.
 _DEFAULT_TIMEOUT = 30
 
+# Z.ai's OpenAI-compatible surface lives under /paas/v4 and ends at
+# /chat/completions, unlike Ollama's /v1/chat/completions.
+_ZAI_BASE_URL = "https://api.z.ai/api/paas/v4"
+
+
+def _default_base_url(provider):
+    if provider == "zai":
+        return _ZAI_BASE_URL
+    return "http://localhost:11434"
+
+
+def _default_chat_path(base_url, provider):
+    explicit = _env_str("LLM_CHAT_PATH")
+    if explicit:
+        return "/" + explicit.strip("/")
+    if provider == "zai" or "/paas/v4" in base_url:
+        return "/chat/completions"
+    return "/v1/chat/completions"
+
 
 def _env_str(name, default=""):
     return (os.getenv(name) or "").strip()
@@ -35,11 +54,12 @@ def _split_hosts(raw):
 
 
 class LocalLlmClient:
-    """A thin chat-completions client for a local model endpoint.
+    """A thin chat-completions client for an OpenAI-compatible endpoint.
 
-    Today this is targeted at an Ollama-style API, but the public method is
-    just ``chat_completions(model, messages, ...)`` so a future provider can
-    swap the implementation without changing the generator contract.
+    The class name is kept for compatibility with existing callers and tests;
+    it now serves both local Ollama and hosted providers such as Z.ai. The
+    public method is still ``chat_completions(messages, ...)`` so the generator
+    contract does not depend on the provider.
     """
 
     def __init__(
@@ -48,20 +68,45 @@ class LocalLlmClient:
         model=None,
         api_key=None,
         timeout_seconds=_DEFAULT_TIMEOUT,
+        provider=None,
+        chat_path=None,
     ):
-        self.base_url = base_url or _env_str("LLM_BASE_URL", "http://localhost:11434")
-        self.model = model or _env_str("LLM_MODEL", "llama3.1")
+        self.provider = (
+            provider or _env_str("LLM_PROVIDER") or "ollama"
+        ).strip().lower()
+        self.base_url = (
+            base_url or _env_str("LLM_BASE_URL") or _default_base_url(self.provider)
+        ).rstrip("/")
+        self.model = model or _env_str("LLM_MODEL") or (
+            "glm-4.7-flash" if self.provider == "zai" else "llama3.1"
+        )
         self.api_key = api_key or _env_str("LLM_API_KEY")
+        if not self.api_key and self.provider == "zai":
+            self.api_key = _env_str("ZAI_API_KEY")
         self.timeout_seconds = timeout_seconds
+        raw_timeout = _env_str("LLM_TIMEOUT_SECONDS")
+        if raw_timeout and timeout_seconds == _DEFAULT_TIMEOUT:
+            try:
+                self.timeout_seconds = int(raw_timeout)
+            except ValueError:
+                log.warning("invalid LLM_TIMEOUT_SECONDS=%r; using %s", raw_timeout, timeout_seconds)
 
         # Compatibility: some local setups still configure a single OpenAI-style
         # base URL. Treat it as a drop-in if it is set explicitly.
         explicit_base = _env_str("OLLAMA_BASE_URL")
-        if explicit_base and not base_url:
+        if explicit_base and not base_url and not _env_str("LLM_BASE_URL"):
             self.base_url = explicit_base.rstrip("/")
+
+        path = chat_path or _default_chat_path(self.base_url, self.provider)
+        if self.base_url.endswith("/chat/completions"):
+            self.chat_url = self.base_url
+        else:
+            self.chat_url = self.base_url + path
+
         if _env_bool("LLM_DEBUG"):
             log.info(
-                "LocalLlmClient base=%s model=%s key=set:%s timeout=%s",
+                "LLM client provider=%s base=%s model=%s key=set:%s timeout=%s",
+                self.provider,
                 self.base_url,
                 self.model,
                 bool(self.api_key),
@@ -83,26 +128,48 @@ class LocalLlmClient:
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
 
+        # Z.ai Flash models default to thinking mode, which can consume the
+        # entire token budget and leave ``content`` empty. Short commentary does
+        # not need reasoning, so it is disabled by default for this provider.
+        if self.provider == "zai":
+            thinking = _env_str("LLM_THINKING") or "disabled"
+            payload["thinking"] = {"type": thinking}
+
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        url = f"{self.base_url}/v1/chat/completions"
+        url = self.chat_url
         started = time.time()
-        try:
-            resp = requests.post(
-                url,
-                json=payload,
-                headers=headers,
-                timeout=self.timeout_seconds,
-            )
-        except requests.RequestException as exc:
-            log.warning(
-                "local LLM request failed for model %s: %s",
-                self.model,
-                exc,
-            )
-            raise
+        resp = None
+
+        # Free hosted tiers occasionally answer 429 or 5xx under load. One
+        # short retry keeps a single blip from forcing the template fallback;
+        # anything else (auth, bad request) fails immediately.
+        retryable = {429, 500, 502, 503, 504}
+        for attempt in range(2):
+            try:
+                resp = requests.post(
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=self.timeout_seconds,
+                )
+            except requests.RequestException as exc:
+                if attempt == 0:
+                    log.info("LLM request failed, retrying once: %s", type(exc).__name__)
+                    time.sleep(1.5)
+                    continue
+                log.warning(
+                    "LLM request failed for model %s: %s", self.model, exc
+                )
+                raise
+            if resp.status_code in retryable and attempt == 0:
+                log.info("LLM returned %s, retrying once", resp.status_code)
+                time.sleep(1.5)
+                continue
+            break
+
         latency_ms = int((time.time() - started) * 1000)
 
         if not resp.ok:
@@ -139,14 +206,15 @@ class LocalLlmClient:
 
     def __repr__(self):
         return (
-            f"LocalLlmClient(base={self.base_url!r}, model={self.model!r},"
-            f" key=set:{bool(self.api_key)}, timeout={self.timeout_seconds})"
+            f"LocalLlmClient(provider={self.provider!r}, base={self.base_url!r},"
+            f" model={self.model!r}, key=set:{bool(self.api_key)},"
+            f" timeout={self.timeout_seconds})"
         )
 
 
-def create_local_llm_client():
-    """Factory used by the generator when the local provider is enabled."""
-    return LocalLlmClient()
+def create_local_llm_client(provider=None):
+    """Factory used by the generator; resolves the provider from config."""
+    return LocalLlmClient(provider=provider)
 
 
 def build_chat_messages(prompt, system=None):

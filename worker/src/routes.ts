@@ -1,0 +1,279 @@
+// HTTP surface. The market routes are public (the dashboard is a public page);
+// logs, stats and the webhook are guarded.
+
+import { round2 } from "./db.js";
+import { num } from "./env.js";
+import type { Env } from "./env.js";
+import { adminAllowed, json, preflight } from "./http.js";
+import { handleUpdate } from "./bot/router.js";
+import { activeChatCount, countByCadence } from "./bot/store.js";
+import { chartHistory } from "./market/history.js";
+import { purityRows } from "./market/purity.js";
+import type { Snapshot } from "./market/snapshot.js";
+import { feedHealth, latestSnapshot } from "./market/store.js";
+import { lastSentAt, pendingCount, recentJobs } from "./queue/jobs.js";
+import { getMe } from "./telegram/api.js";
+import { nextSlotDate } from "./time.js";
+
+function quoteBody(metal: Snapshot["metals"]["XAU"] | undefined) {
+  if (!metal) return null;
+  return {
+    open: metal.open_per_10g === undefined || metal.open_per_10g === null
+      ? null
+      : round2(metal.open_per_10g),
+    close: round2(metal.inr_per_gram * 10),
+    usd_per_oz: round2(metal.usd_per_oz),
+    inr_per_gram: round2(metal.inr_per_gram),
+    updated_at: metal.updated_at,
+    source: metal.source,
+    live: metal.live,
+    estimated: false,
+    spot_inr_per_10g: round2(metal.inr_per_gram * 10),
+  };
+}
+
+function redact(env: Env, value: string | null): string | null {
+  if (!value) return null;
+  let text = value;
+  if (env.TELEGRAM_BOT_TOKEN) text = text.split(env.TELEGRAM_BOT_TOKEN).join("[redacted]");
+  text = text.replace(/https?:\/\/api\.telegram\.org\/bot[^\s/]+/g, "Telegram API");
+  return text.slice(0, 240);
+}
+
+async function deliveryStatus(env: Env) {
+  const interval = num(env.UPDATE_INTERVAL_MINUTES, 10);
+  const pending = await pendingCount(env);
+  const lastSent = await lastSentAt(env);
+  return {
+    pending_count: pending,
+    last_sent_at: lastSent,
+    next_send_at: nextSlotDate(new Date(), interval).toISOString(),
+    interval_minutes: interval,
+    last_periodic_attempt_at: lastSent,
+    last_periodic_status: null,
+    last_periodic_sent_at: lastSent,
+  };
+}
+
+async function pricesLatest(env: Env): Promise<Response> {
+  const snapshot = await latestSnapshot(env);
+  if (!snapshot?.metals.XAU || !snapshot.metals.XAG) {
+    return json(env, { error: "No current or saved market prices are available" }, 503);
+  }
+  return json(env, {
+    gold: quoteBody(snapshot.metals.XAU),
+    silver: quoteBody(snapshot.metals.XAG),
+    fx: { USD_INR: round2(snapshot.fx.USD_INR) },
+    market_open: snapshot.market_open,
+    captured_at: snapshot.captured_at,
+    feed: await feedHealth(env),
+  });
+}
+
+async function purity(env: Env): Promise<Response> {
+  const snapshot = await latestSnapshot(env);
+  const gold = snapshot?.metals.XAU?.inr_per_gram;
+  const silver = snapshot?.metals.XAG?.inr_per_gram;
+  if (typeof gold !== "number" || typeof silver !== "number") {
+    return json(env, { error: "No current market prices are available" }, 503);
+  }
+  return json(env, {
+    purity: purityRows(gold * 10, silver * 10),
+    gold_24k_per_10g: round2(gold * 10).toFixed(2),
+    silver_per_10g: round2(silver * 10).toFixed(2),
+  });
+}
+
+async function logs(env: Env, request: Request): Promise<Response> {
+  // The dashboard is a public page and cannot hold ADMIN_TOKEN, so the log is
+  // readable without it. Identity fields are only added for an authenticated
+  // caller; the status history itself is not sensitive.
+  const detailed = adminAllowed(env, request) === true;
+
+  const rows = await recentJobs(env, 50);
+  const status = await deliveryStatus(env);
+  if (rows.length === 0) return json(env, { logs: [], source: "db", ...status });
+
+  const entries = rows.map((row) => {
+    let note = "";
+    if (row.status === "failed" && row.attempts >= 3) {
+      note = `Delivery failed after ${row.attempts} attempts`;
+    } else if (row.attempts > 1) {
+      note = `${row.attempts - 1} retry`;
+    }
+    let metals: string[] = [];
+    try {
+      metals = row.metals ? JSON.parse(row.metals) : [];
+    } catch {
+      metals = [];
+    }
+    return {
+      id: row.id,
+      kind: row.kind,
+      event_type: row.kind,
+      chat_type: detailed ? row.chat_type : null,
+      username: detailed ? row.username : null,
+      destination: detailed
+        ? row.username
+          ? `@${row.username}`
+          : `chat ${String(row.chat_id).slice(-4)}`
+        : "Telegram",
+      metals,
+      cadence: row.cadence,
+      sub_enabled: row.enabled === 1,
+      status: row.status,
+      attempts: row.attempts,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+      sent_at: row.status === "sent" ? row.sent_at : null,
+      note,
+      last_error: redact(env, row.last_error),
+    };
+  });
+
+  return json(env, { logs: entries, source: "db", ...status });
+}
+
+async function adminStats(env: Env, request: Request): Promise<Response> {
+  const allowed = adminAllowed(env, request);
+  if (allowed === "unconfigured") return json(env, { error: "ADMIN_TOKEN is not configured" }, 503);
+  if (!allowed) return json(env, { error: "forbidden" }, 403);
+
+  const byCadence = await countByCadence(env);
+  const status = await deliveryStatus(env);
+  const jobs = await recentJobs(env, 10);
+
+  return json(env, {
+    subscribers: {
+      total: Object.values(byCadence).reduce((sum, count) => sum + count, 0),
+      by_cadence: byCadence,
+      active_chats: await activeChatCount(env),
+    },
+    queue: {
+      pending: status.pending_count,
+      last_sent_at: status.last_sent_at,
+      last_periodic_sent_at: status.last_periodic_sent_at,
+      next_send_at: status.next_send_at,
+      interval_minutes: status.interval_minutes,
+    },
+    recent_jobs: jobs.map((job) => ({
+      id: job.id,
+      kind: job.kind,
+      status: job.status,
+      attempts: job.attempts,
+      username: job.username,
+      created_at: job.created_at,
+    })),
+  });
+}
+
+/** Ready means the database answers and the feed is not stale. */
+async function ready(env: Env): Promise<Response> {
+  let db = true;
+  try {
+    await env.DB.prepare("SELECT 1").first();
+  } catch {
+    db = false;
+  }
+  const feed = db ? await feedHealth(env) : null;
+  const isReady = db && feed !== null && !feed.stale;
+  return json(env, { ready: isReady, db, feed }, isReady ? 200 : 503);
+}
+
+async function telegramWebhook(env: Env, request: Request): Promise<Response> {
+  if (!env.TELEGRAM_WEBHOOK_SECRET) {
+    return json(env, { error: "webhook secret is not configured" }, 503);
+  }
+  const provided = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+  if (!provided || provided !== env.TELEGRAM_WEBHOOK_SECRET) {
+    return json(env, { error: "forbidden" }, 403);
+  }
+
+  let update: Record<string, unknown>;
+  try {
+    update = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return json(env, { error: "invalid json" }, 400);
+  }
+
+  try {
+    await handleUpdate(env, update);
+  } catch (error) {
+    // Telegram retries non-200 responses; a handler bug must not turn into an
+    // update storm, so the failure is logged and acknowledged.
+    console.error("telegram_update_failed", (error as Error).message);
+  }
+  return json(env, { ok: true });
+}
+
+async function telegramHealth(env: Env, request: Request): Promise<Response> {
+  // Reports the bot's own username and whether a secret is configured; keep it
+  // to operators rather than publishing it on the dashboard's origin.
+  const allowed = adminAllowed(env, request);
+  if (allowed === "unconfigured") return json(env, { error: "ADMIN_TOKEN is not configured" }, 503);
+  if (!allowed) return json(env, { error: "forbidden" }, 403);
+
+  const me = await getMe(env);
+  return json(env, {
+    token_configured: Boolean(env.TELEGRAM_BOT_TOKEN),
+    bot_ok: me.ok,
+    bot_username: me.username ?? null,
+    bot_error: me.error ?? null,
+    webhook_secret_configured: Boolean(env.TELEGRAM_WEBHOOK_SECRET),
+    deliverable: me.ok,
+  });
+}
+
+export async function handleRequest(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+
+  if (request.method === "OPTIONS") return preflight(env);
+
+  if (request.method === "GET") {
+    switch (path) {
+      case "/":
+      case "/health": {
+        let db = true;
+        try {
+          await env.DB.prepare("SELECT 1").first();
+        } catch {
+          db = false;
+        }
+        return json(
+          env,
+          {
+            status: db ? "ok" : "degraded",
+            db,
+            feed: await feedHealth(env).catch(() => null),
+            automation: "cron",
+          },
+          db ? 200 : 503,
+        );
+      }
+      case "/api/prices/latest":
+        return pricesLatest(env);
+      case "/api/prices/purity":
+        return purity(env);
+      case "/api/logs":
+        return logs(env, request);
+      case "/api/admin/stats":
+        return adminStats(env, request);
+      case "/api/telegram/health":
+        return telegramHealth(env, request);
+      case "/api/health/ready":
+        return ready(env);
+      default:
+        if (path.startsWith("/api/prices/chart/")) {
+          return json(env, await chartHistory(env.DB, path.slice("/api/prices/chart/".length)));
+        }
+        return json(env, { error: "not found" }, 404);
+    }
+  }
+
+  if (request.method === "POST" && path === "/api/telegram/webhook") {
+    return telegramWebhook(env, request);
+  }
+
+  return json(env, { error: "not found" }, 404);
+}

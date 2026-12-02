@@ -1,4 +1,4 @@
-"""WSGI entry point for Render deployment.
+"""WSGI entry point.
 
 Exposes the Flask app and starts the scheduler under a leader lock.
 """

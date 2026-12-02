@@ -10,12 +10,7 @@ export default defineConfig({
     port: 5174,
     proxy: {
       '/api': {
-        target: 'http://localhost:5000',
-        changeOrigin: true,
-      },
-      '/socket.io': {
-        target: 'http://localhost:5000',
-        ws: true,
+        target: 'http://127.0.0.1:8787',
         changeOrigin: true,
       },
     },
@@ -24,12 +19,7 @@ export default defineConfig({
     port: 4173,
     proxy: {
       '/api': {
-        target: 'http://localhost:5000',
-        changeOrigin: true,
-      },
-      '/socket.io': {
-        target: 'http://localhost:5000',
-        ws: true,
+        target: 'http://127.0.0.1:8787',
         changeOrigin: true,
       },
     },

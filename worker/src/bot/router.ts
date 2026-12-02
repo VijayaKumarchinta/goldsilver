@@ -1,0 +1,416 @@
+// Telegram update router. One flat command map, a deduplicated update log, and
+// replies sent straight from the handler — there is no second layer to keep in
+// sync, which is what made the Python callbacks unreachable.
+
+import type { Env } from "../env.js";
+import { latestSnapshot } from "../market/store.js";
+import { formatPriceMessage } from "../format/message.js";
+import { answerCallback, sendMessage } from "../telegram/api.js";
+import {
+  getSubscription,
+  reactivate,
+  setChatStatus,
+  upsertChat,
+  upsertSubscription,
+  type Subscription,
+} from "./store.js";
+import {
+  daySummary,
+  latestPrice,
+  metalLabel,
+  rangeChange,
+  yesterdayIso,
+  type MetalName,
+} from "./qa.js";
+
+const CADENCES = ["10m", "hourly", "open_close", "alerts_only"];
+
+const CADENCE_LABEL: Record<string, string> = {
+  "10m": "every 10 minutes",
+  hourly: "every hour",
+  open_close: "at market open and close",
+  alerts_only: "only on significant moves",
+};
+
+function money(value: number): string {
+  return value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function mainKeyboard() {
+  return {
+    inline_keyboard: [
+      [{ text: "📊 Current price", callback_data: "price" }],
+      [{ text: "⚙️ Settings", callback_data: "settings" }],
+      [{ text: "📖 Help", callback_data: "help" }],
+    ],
+  };
+}
+
+function metalsFromArgs(args: string[]): MetalName[] {
+  const metals = args.filter((a): a is MetalName => a === "gold" || a === "silver");
+  return metals.length > 0 ? metals : ["gold", "silver"];
+}
+
+function parseSubscriptionArgs(text: string): { metals: MetalName[]; cadence: string | null } {
+  const args = text.split(/\s+/).slice(1).map((a) => a.toLowerCase());
+  const cadence = args.find((a) => CADENCES.includes(a)) ?? null;
+  return { metals: metalsFromArgs(args), cadence };
+}
+
+/** Registering the update id makes a Telegram retry a no-op. */
+async function firstDelivery(env: Env, updateId: number): Promise<boolean> {
+  const result = await env.DB.prepare(
+    "INSERT INTO telegram_updates (update_id, seen_at) VALUES (?, ?) ON CONFLICT (update_id) DO NOTHING",
+  )
+    .bind(updateId, new Date().toISOString())
+    .run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
+export async function handleUpdate(env: Env, update: Record<string, any>): Promise<void> {
+  const updateId = update.update_id;
+  if (typeof updateId === "number" && !(await firstDelivery(env, updateId))) return;
+
+  if (update.my_chat_member) {
+    const id = update.my_chat_member.chat?.id;
+    const status = update.my_chat_member.new_chat_member?.status;
+    if (id && (status === "left" || status === "kicked")) {
+      await setChatStatus(env, id, "left");
+      await upsertSubscription(env, id, ["gold", "silver"], "hourly", null, 0);
+    }
+    return;
+  }
+
+  if (update.callback_query) {
+    await handleCallback(env, update.callback_query);
+    return;
+  }
+
+  const message = update.message;
+  if (!message?.chat?.id) return;
+
+  const chatId: number = message.chat.id;
+  const text: string = (message.text ?? "").trim();
+  const username: string | null = message.from?.username ?? null;
+  const language: string = message.from?.language_code ?? "en";
+
+  await upsertChat(env, chatId, message.chat.type ?? "private", username, language);
+
+  if (!text.startsWith("/")) return;
+
+  const command = text.split(/\s+/)[0].split("@")[0].toLowerCase();
+  const reply = (body: string, keyboard?: unknown) =>
+    sendMessage(env, chatId, body, { markdown: false, keyboard });
+
+  switch (command) {
+    case "/start": {
+      await reactivate(env, chatId);
+      const existing = await getSubscription(env, chatId);
+      if (!existing) {
+        await upsertSubscription(env, chatId, ["gold", "silver"], "hourly");
+      } else if (!existing.enabled) {
+        // /stop disables the subscription without deleting it. Re-enabling it
+        // here is what makes "send /start anytime to rejoin" true; without
+        // this, a returning user is welcomed and then never receives anything.
+        await upsertSubscription(
+          env,
+          chatId,
+          existing.metals.length ? existing.metals : ["gold", "silver"],
+          existing.cadence,
+          existing.alert_z,
+          1,
+        );
+      }
+      await reply(welcomeText(), mainKeyboard());
+      return;
+    }
+    case "/subscribe": {
+      const { metals, cadence } = parseSubscriptionArgs(text);
+      const existing = await getSubscription(env, chatId);
+      const chosenCadence = cadence ?? existing?.cadence ?? "hourly";
+      await upsertSubscription(env, chatId, metals, chosenCadence);
+      await reply(
+        `Subscription updated.\n\nMetals: ${metals.join(", ")}\nFrequency: ${CADENCE_LABEL[chosenCadence] ?? chosenCadence}\n\nUse /settings to change it, or /stop to unsubscribe.`,
+      );
+      return;
+    }
+    case "/price": {
+      const snapshot = await latestSnapshot(env);
+      if (!snapshot) {
+        await reply("No price data yet. The feed updates once a minute, please try again shortly.");
+        return;
+      }
+      const sent = await sendMessage(env, chatId, formatPriceMessage(snapshot, "periodic_update", {
+        intervalMinutes: Number(env.UPDATE_INTERVAL_MINUTES ?? 10),
+      }));
+      if (!sent.ok) await reply("Prices are temporarily unavailable. Please try again shortly.");
+      return;
+    }
+    case "/settings": {
+      const args = text.split(/\s+/).slice(1).map((a) => a.toLowerCase());
+      const existing = await getSubscription(env, chatId);
+      const metals = args.some((a) => a === "gold" || a === "silver")
+        ? metalsFromArgs(args)
+        : (existing?.metals as MetalName[] | undefined) ?? ["gold", "silver"];
+      const cadence = args.find((a) => CADENCES.includes(a)) ?? existing?.cadence ?? "hourly";
+      const zArg = args.find((a) => /^\d+(\.\d+)?$/.test(a));
+      const alertZ = zArg ? Number(zArg) : (existing?.alert_z ?? null);
+      await upsertSubscription(env, chatId, metals, cadence, alertZ);
+      await reply(
+        `Your settings\n\nMetals: ${metals.join(", ")}\nFrequency: ${CADENCE_LABEL[cadence] ?? cadence}\nAlert sensitivity: ${alertZ ?? "default"}`,
+        mainKeyboard(),
+      );
+      return;
+    }
+    case "/ask": {
+      const question = text.slice(4).trim();
+      if (!question) {
+        await reply("Ask a question after /ask, for example: /ask gold price today");
+        return;
+      }
+      await sendMessage(env, chatId, await answerQuestion(env, question), { markdown: false });
+      return;
+    }
+    case "/stop": {
+      // A stopped chat must stop receiving: both flags are cleared, so a
+      // leftover enabled subscription cannot keep queueing jobs.
+      await setChatStatus(env, chatId, "left");
+      await upsertSubscription(env, chatId, ["gold", "silver"], "hourly", null, 0);
+      await reply("You have been unsubscribed. Send /start anytime to rejoin.");
+      return;
+    }
+    case "/help": {
+      await reply(helpText(language), mainKeyboard());
+      return;
+    }
+    default:
+      await reply("Unknown command. Send /help to see what I can do.");
+  }
+}
+
+async function handleCallback(env: Env, callback: Record<string, any>): Promise<void> {
+  const chatId: number | undefined = callback.message?.chat?.id;
+  const data: string = callback.data ?? "";
+  if (!chatId) return;
+
+  const reply = (body: string, keyboard?: unknown) =>
+    sendMessage(env, chatId, body, { markdown: false, keyboard });
+
+  if (data === "price") {
+    const snapshot = await latestSnapshot(env);
+    if (snapshot) {
+      await sendMessage(env, chatId, formatPriceMessage(snapshot, "periodic_update"));
+    } else {
+      await reply("No price data yet.");
+    }
+  } else if (data === "settings") {
+    await reply(await settingsText(env, chatId), settingsKeyboard());
+  } else if (data === "help") {
+    await reply(helpText("en"), mainKeyboard());
+  } else if (data === "back") {
+    await reply("Main menu.", mainKeyboard());
+  } else if (data.startsWith("metal_") || data === "done") {
+    const metals = data === "done" ? null : [data.slice(6) as MetalName];
+    await applyToggle(env, chatId, metals, null);
+    await reply(`Selected: ${(await metalsOf(env, chatId)).join(", ")}`, mainKeyboard());
+  } else if (data.startsWith("cadence_")) {
+    await applyToggle(env, chatId, null, data.slice(8));
+    await reply(await settingsText(env, chatId), mainKeyboard());
+  } else if (data.startsWith("toggle_")) {
+    await applyToggle(env, chatId, [data.slice(7) as MetalName], null);
+    await reply(await settingsText(env, chatId), settingsKeyboard());
+  } else if (data.startsWith("set_cadence_")) {
+    await applyToggle(env, chatId, null, data.slice(12));
+    await reply(await settingsText(env, chatId), settingsKeyboard());
+  }
+
+  if (typeof callback.id === "string") await answerCallback(env, callback.id, "Updated");
+}
+
+async function metalsOf(env: Env, chatId: number): Promise<string[]> {
+  const sub = await getSubscription(env, chatId);
+  return sub?.metals ?? ["gold", "silver"];
+}
+
+/** Toggle a metal, set a cadence, or both — one write. */
+async function applyToggle(
+  env: Env,
+  chatId: number,
+  toggled: MetalName[] | null,
+  cadence: string | null,
+): Promise<void> {
+  const sub = await getSubscription(env, chatId);
+  const metals = sub?.metals ?? ["gold", "silver"];
+  if (toggled) {
+    for (const metal of toggled) {
+      const index = metals.indexOf(metal);
+      if (index >= 0) metals.splice(index, 1);
+      else metals.push(metal);
+    }
+  }
+  await upsertSubscription(
+    env,
+    chatId,
+    metals,
+    cadence ?? sub?.cadence ?? "hourly",
+    sub?.alert_z ?? null,
+  );
+}
+
+async function settingsText(env: Env, chatId: number): Promise<string> {
+  const sub: Subscription | null = await getSubscription(env, chatId);
+  const metals = sub?.metals?.length ? sub.metals.join(", ") : "none";
+  const cadence = CADENCE_LABEL[sub?.cadence ?? "hourly"] ?? sub?.cadence;
+  return `Your settings\n\nMetals: ${metals}\nFrequency: ${cadence}\nAlert sensitivity: ${sub?.alert_z ?? "default"}`;
+}
+
+function settingsKeyboard() {
+  return {
+    inline_keyboard: [
+      [
+        { text: "💰 Gold", callback_data: "toggle_gold" },
+        { text: "🥈 Silver", callback_data: "toggle_silver" },
+      ],
+      [
+        { text: "10 min", callback_data: "set_cadence_10m" },
+        { text: "Hourly", callback_data: "set_cadence_hourly" },
+        { text: "Open/Close", callback_data: "set_cadence_open_close" },
+      ],
+      [{ text: "Back 🔙", callback_data: "back" }],
+    ],
+  };
+}
+
+function welcomeText(): string {
+  return [
+    "📊 GoldSilver Bot",
+    "",
+    "Welcome. I send live gold and silver prices in INR, and I can answer",
+    "questions about stored prices.",
+    "",
+    "Prices are global spot converted to INR — not MCX futures or jeweller rates.",
+  ].join("\n");
+}
+
+function helpText(language: string): string {
+  if (language !== "en") {
+    return "Use /start to begin, /subscribe to set up, /price for current rates, /stop to unsubscribe.";
+  }
+  return [
+    "📖 Commands",
+    "",
+    "/start - start the bot and set up a subscription",
+    "/subscribe [gold|silver] [10m|hourly|open_close|alerts_only] - choose what you receive",
+    "/price - current gold and silver prices",
+    "/settings [gold|silver] [cadence] [z] - change preferences",
+    "/ask <question> - e.g. /ask gold price today, /ask silver change, /ask gold yesterday",
+    "/stop - unsubscribe",
+    "/help - this list",
+    "",
+    "Prices are INR per gram and per 10g, from global spot markets.",
+  ].join("\n");
+}
+
+/** Keyword intent routing over the stored-price queries. */
+async function answerQuestion(env: Env, question: string): Promise<string> {
+  const q = question.toLowerCase();
+  const mentionsGold = q.includes("gold");
+  const mentionsSilver = q.includes("silver");
+  const metals: MetalName[] = mentionsGold && !mentionsSilver
+    ? ["gold"]
+    : mentionsSilver && !mentionsGold
+      ? ["silver"]
+      : ["gold", "silver"];
+
+  if (q.includes("vs") || q.includes("compare") || q.includes("ratio")) {
+    const [gold, silver] = await Promise.all([
+      latestPrice(env, "gold"),
+      latestPrice(env, "silver"),
+    ]);
+    if (!gold || !silver || silver.perGram <= 0) return "I don't have both prices stored yet.";
+    const ratio = gold.perGram / silver.perGram;
+    return [
+      "Gold vs silver",
+      "",
+      `Gold 24K: ₹${money(gold.perGram)}/g`,
+      `Silver 999: ₹${money(silver.perGram)}/g`,
+      "",
+      `Ratio: ${ratio.toFixed(1)}:1 (one gram of gold buys ${ratio.toFixed(1)} grams of silver)`,
+    ].join("\n");
+  }
+
+  if (q.includes("yesterday")) {
+    const date = yesterdayIso();
+    const parts = await Promise.all(metals.map((metal) => daySummary(env, metal, date)));
+    const lines: string[] = [`Prices on ${date} (IST)`, ""];
+    metals.forEach((metal, index) => {
+      const summary = parts[index];
+      if (!summary) {
+        lines.push(`${metalLabel(metal)}: no data stored for that day`, "");
+        return;
+      }
+      lines.push(
+        metalLabel(metal),
+        `  Open:  ₹${money(summary.open)}/g`,
+        `  High:  ₹${money(summary.high)}/g`,
+        `  Low:   ₹${money(summary.low)}/g`,
+        `  Close: ₹${money(summary.close)}/g`,
+        "",
+      );
+    });
+    return lines.join("\n").trim();
+  }
+
+  const dateMatch = q.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  if (dateMatch) {
+    const parts = await Promise.all(metals.map((metal) => daySummary(env, metal, dateMatch[1])));
+    return parts.every((p) => p === null)
+      ? `I have no stored prices for ${dateMatch[1]}.`
+      : metals
+          .map((metal, index) => {
+            const summary = parts[index];
+            return summary
+              ? `${metalLabel(metal)} on ${dateMatch[1]}: open ₹${money(summary.open)}, high ₹${money(summary.high)}, low ₹${money(summary.low)}, close ₹${money(summary.close)} per gram`
+              : `${metalLabel(metal)}: no data for ${dateMatch[1]}`;
+          })
+          .join("\n");
+  }
+
+  if (
+    ["change", "moved", "gain", "loss", "up", "down", "how much", "increased", "decreased"].some(
+      (word) => q.includes(word),
+    )
+  ) {
+    const changes = await Promise.all(metals.map((metal) => rangeChange(env, metal, 24)));
+    const lines = ["24-hour change (global spot, INR)", ""];
+    let any = false;
+    metals.forEach((metal, index) => {
+      const change = changes[index];
+      if (!change) return;
+      any = true;
+      const sign = change.percent >= 0 ? "+" : "";
+      lines.push(
+        `${metalLabel(metal)}: ₹${money(change.from)} → ₹${money(change.to)}/g (${sign}${change.percent.toFixed(2)}%)`,
+      );
+    });
+    return any ? lines.join("\n") : "I need at least two stored readings in the last 24 hours to answer that.";
+  }
+
+  // Default: the latest reading, which is the most common question.
+  const prices = await Promise.all(metals.map((metal) => latestPrice(env, metal)));
+  if (prices.every((price) => price === null)) {
+    return "I have no stored prices yet. The feed updates once a minute.";
+  }
+  const lines = ["Current prices (global spot, INR)", ""];
+  metals.forEach((metal, index) => {
+    const price = prices[index];
+    if (!price) return;
+    lines.push(
+      `${metalLabel(metal)}: ₹${money(price.perGram)}/g  |  ₹${money(price.per10g)}/10g`,
+    );
+  });
+  const reading = prices.find(Boolean)?.readingTime;
+  if (reading) lines.push("", `Reading time: ${reading}`);
+  return lines.join("\n");
+}
+

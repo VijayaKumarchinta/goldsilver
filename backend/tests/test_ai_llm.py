@@ -1,9 +1,9 @@
-"""Local Ollama AI path tests.
+"""AI provider path tests.
 
-These test the real generator behaviour when LLM_PROVIDER=ollama is configured,
-not the raw HTTP client. The client itself is deliberately kept thin; what
+These test the real generator behaviour when a provider is configured, not
+only the raw HTTP client. The client itself is deliberately kept thin; what
 matters here is that the generator calls it only when configured, builds a
-grounded prompt, and falls back cleanly when the local model is unavailable.
+grounded prompt, and falls back cleanly when the model is unavailable.
 """
 
 from datetime import datetime, timezone
@@ -88,11 +88,11 @@ def _patch_env(monkeypatch, provider="ollama", model="llama3.1"):
 
 
 class TestLocalOllamaGate:
-    def test_generator_raises_when_ai_enabled_but_provider_not_ollama(self, monkeypatch):
+    def test_generator_raises_when_ai_enabled_but_provider_is_not_supported(self, monkeypatch):
         _patch_env(monkeypatch, provider="openai", model="gpt-4o")
         with pytest.raises(NotificationGenerationError) as exc:
             generate_notification_text(_snapshot(), "periodic_update")
-        assert "provider_not_ollama" in str(exc)
+        assert "provider_not_supported" in str(exc)
 
     def test_generator_raises_when_ai_enabled_but_model_not_configured(self, monkeypatch):
         _patch_env(monkeypatch, provider="ollama", model="")
@@ -192,7 +192,7 @@ class TestLocalOllamaDispatcherPath:
                 "periodic_update",
             )
 
-    def test_generate_job_message_persists_ai_outcome_when_ollama_succeeds(
+    def test_generate_job_message_persists_ai_outcome_when_provider_succeeds(
         self, monkeypatch,
     ):
         _patch_env(monkeypatch)
@@ -224,3 +224,76 @@ class TestLocalOllamaDispatcherPath:
         ]
         assert any("generated_message" in r[0] for r in update_rows)
         assert any("ai_outcome" in r[0] for r in update_rows)
+
+
+class TestHostedProvider:
+    def test_zai_uses_paas_chat_completions_path(self, monkeypatch):
+        monkeypatch.setenv("LLM_PROVIDER", "zai")
+        monkeypatch.setenv("LLM_MODEL", "glm-4.7-flash")
+        monkeypatch.delenv("LLM_BASE_URL", raising=False)
+        monkeypatch.delenv("LLM_CHAT_PATH", raising=False)
+        monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+
+        captured = {}
+
+        class _Resp:
+            ok = True
+            status_code = 200
+            text = ""
+
+            def json(self):
+                return {"choices": [{"message": {"content": "ok"}}]}
+
+        def _fake_post(url, **kwargs):
+            captured["url"] = url
+            captured["payload"] = kwargs.get("json") or {}
+            return _Resp()
+
+        monkeypatch.setattr(
+            "app.services.llm_client.requests.post", _fake_post
+        )
+
+        client = LocalLlmClient(api_key="test-key")
+        text, latency_ms = client.chat_completions(
+            [{"role": "user", "content": "hi"}]
+        )
+
+        assert text == "ok"
+        assert isinstance(latency_ms, int)
+        assert (
+            captured["url"]
+            == "https://api.z.ai/api/paas/v4/chat/completions"
+        )
+        assert captured["payload"]["thinking"] == {"type": "disabled"}
+
+    def test_full_chat_completions_base_is_not_doubled(self, monkeypatch):
+        monkeypatch.setenv("LLM_PROVIDER", "zai")
+        monkeypatch.setenv(
+            "LLM_BASE_URL",
+            "https://api.z.ai/api/paas/v4/chat/completions",
+        )
+        client = LocalLlmClient(api_key="test-key")
+        assert (
+            client.chat_url
+            == "https://api.z.ai/api/paas/v4/chat/completions"
+        )
+
+    def test_zai_generator_accepts_configuration(self, monkeypatch):
+        _patch_env(monkeypatch, provider="zai", model="glm-4.7-flash")
+
+        class _FakeClient:
+            def chat_completions(self, messages, temperature=0.2, max_tokens=None):
+                return (
+                    "Gold 24K: INR 6,500.00/g, INR 65,000.00/10g\n"
+                    "Silver 999: INR 80.00/g, INR 800.00/10g\n"
+                    "USD/INR: 85.00",
+                    10,
+                )
+
+        monkeypatch.setattr(
+            "app.services.generator.create_local_llm_client",
+            lambda: _FakeClient(),
+        )
+
+        text = generate_notification_text(_snapshot(), "periodic_update")
+        assert "Gold 24K" in text

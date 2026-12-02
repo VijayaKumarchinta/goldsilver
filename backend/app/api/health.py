@@ -55,11 +55,11 @@ def scheduler_status():
 
 @health_bp.route("/ready", methods=["GET"])
 def ready():
-    """Production readiness endpoint for Render health checks.
+    """Production readiness endpoint for host health checks.
 
     Ready means the DB is reachable and the scheduler is running. This is the
     signal a platform can use to route traffic or decide the service is healthy,
-    rather than relying on the keep-alive ping workaround.
+    rather than relying on an external keep-alive ping.
     """
     db_ok = True
     db_err = None

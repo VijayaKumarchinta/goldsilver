@@ -1,0 +1,37 @@
+name = "goldbot-api"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+# Two triggers, both inside the Workers Free allowance of five per account:
+#   * every minute  - price tick, slot fan-out and delivery sweep
+#   * daily         - retention, pruning and digest
+[triggers]
+crons = ["* * * * *", "0 0 * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "goldbot"
+# Replace with the id printed by `wrangler d1 create goldbot` before deploying.
+# The all-zero placeholder keeps `wrangler dev --local` working, which never
+# contacts the real database.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# Non-secret configuration. Secrets are set with `wrangler secret put`:
+#   TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, ADMIN_TOKEN, LLM_API_KEY
+[vars]
+UPDATE_INTERVAL_MINUTES = "10"
+CHART_SNAPSHOT_MINUTES = "5"
+FEED_STALE_SECONDS = "300"
+# Cap per tick: every D1 statement and every fetch counts toward the free
+# 50-subrequests-per-invocation budget, so the sweep sends a bounded batch.
+SWEEP_LIMIT = "12"
+AI_MESSAGE_ENABLED = "0"
+LLM_PROVIDER = "zai"
+LLM_MODEL = "glm-4.7-flash"
+LLM_BASE_URL = "https://api.z.ai/api/paas/v4"
+LLM_TIMEOUT_SECONDS = "20"
+# Origin allowed to call the API from a browser. Set to the Pages host in
+# production; "*" is enough while only public GET routes are exposed.
+ALLOWED_ORIGIN = "*"
