@@ -19,6 +19,30 @@ import { saveLiveQuote, saveSnapshot, todayOpen } from "../market/store.js";
 import { enqueue, enqueueForCadence } from "../queue/jobs.js";
 import { istParts, marketBoundary, marketOpen } from "../time.js";
 
+const MIN_ASK_DAILY = 1;
+const MAX_ASK_DAILY = 500;
+
+function validateStartup(env: Env): void {
+  if (env.ANOMALY_Z_THRESHOLD !== undefined) {
+    const parsed = Number(env.ANOMALY_Z_THRESHOLD);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      console.warn("anomaly_threshold_invalid", String(env.ANOMALY_Z_THRESHOLD));
+    }
+  }
+  if (env.SEND_RATE_PER_SEC !== undefined) {
+    const parsed = Number(env.SEND_RATE_PER_SEC);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      console.warn("send_rate_invalid", String(env.SEND_RATE_PER_SEC));
+    }
+  }
+  if (env.ASK_DAILY_LIMIT !== undefined) {
+    const parsed = Number(env.ASK_DAILY_LIMIT);
+    if (!Number.isFinite(parsed) || parsed < MIN_ASK_DAILY || parsed > MAX_ASK_DAILY) {
+      console.warn("ask_daily_limit_invalid", String(env.ASK_DAILY_LIMIT));
+    }
+  }
+}
+
 export interface TickResult {
   status: "ok" | "feed_unavailable";
   captured_at?: string;
@@ -149,7 +173,7 @@ async function fanOutAlerts(
   snapshotId: number,
   now: Date,
 ): Promise<number> {
-  const targets = await findAlertTargets(env.DB, snapshot, now);
+  const targets = await findAlertTargets(env, snapshot, now);
   // One alert per chat per symbol per hour. The hour bucket in the slot key
   // gives the cooldown through the queue's own unique constraint, so a move
   // that stays anomalous is not re-sent every ten minutes.

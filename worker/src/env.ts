@@ -1,9 +1,9 @@
-import { Pool } from "./db.js";
 
 export interface Env {
-  // Database: D1Database for Workers, Pool for standalone/PostgreSQL use.
-  // The db helpers (first, all, run, batch) accept both shapes.
-  DB: D1Database | Pool;
+  // Database: D1Database only.
+  // PostgreSQL is not supported in the deployed Worker; this type is sealed
+  // so that db call sites cannot accidentally pass a Pool.
+  DB: D1Database;
 
   // Secrets (wrangler secret put or environment)
   TELEGRAM_BOT_TOKEN?: string;

@@ -1,7 +1,7 @@
 // Persistence for market data: the single live row, the history snapshots and
 // the derived reads the API needs.
 
-import { all, first, run } from "../db.js";
+import { all, first, run, batch } from "../db.js";
 import type { Env } from "../env.js";
 import type { Quote } from "../providers/gold.js";
 import { istHourInstant } from "../time.js";
@@ -161,34 +161,25 @@ export async function saveSnapshot(
     throw new Error("snapshot_insert_failed");
   }
 
-  const statements: D1PreparedStatement[] = [];
+  const statements: Array<{ sql: string; params?: unknown[] }> = [];
   for (const symbol of ["XAU", "XAG"] as const) {
     const metal = snapshot.metals[symbol];
     if (!metal) continue;
-    statements.push(
-      env.DB.prepare(
-        `INSERT INTO metal_prices
-           (snapshot_id, symbol, usd_per_oz, inr_per_gram, provider, provider_updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      ).bind(
-        inserted.id,
-        symbol,
-        metal.usd_per_oz,
-        metal.inr_per_gram,
-        metal.source,
-        metal.updated_at,
-      ),
-    );
+    statements.push({
+      sql: `INSERT INTO metal_prices
+             (snapshot_id, symbol, usd_per_oz, inr_per_gram, provider, provider_updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+      params: [inserted.id, symbol, metal.usd_per_oz, metal.inr_per_gram, metal.source, metal.updated_at],
+    });
   }
-  statements.push(
-    env.DB.prepare(
-      `INSERT INTO fx_rates (snapshot_id, base, quote, rate, provider)
-       VALUES (?, 'USD', 'INR', ?, ?)`,
-    ).bind(inserted.id, snapshot.fx.USD_INR, snapshot.fx.FX_SOURCE ?? snapshot.metals.XAU?.source ?? "gold_api"),
-  );
+  statements.push({
+    sql: `INSERT INTO fx_rates (snapshot_id, base, quote, rate, provider)
+          VALUES (?, 'USD', 'INR', ?, ?)`,
+    params: [inserted.id, snapshot.fx.USD_INR, snapshot.fx.FX_SOURCE ?? snapshot.metals.XAU?.source ?? "gold_api"],
+  });
 
   // One batch counts as a single query against the per-invocation limit.
-  await env.DB.batch(statements);
+  await batch(env.DB, statements);
   return inserted.id;
 }
 

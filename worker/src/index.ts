@@ -8,6 +8,7 @@ import type { Env } from "./env.js";
 import { handleRequest } from "./routes.js";
 import { dataTick } from "./automation/tick.js";
 import { dispatchPending } from "./queue/dispatch.js";
+import { batch } from "./db.js";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -82,7 +83,7 @@ async function maintenance(env: Env): Promise<Record<string, number>> {
     env.DB.prepare("DELETE FROM telegram_updates WHERE seen_at < ?").bind(iso(RETENTION.updatesDays)),
   ];
 
-  const results = await env.DB.batch(statements);
+  const { results } = await batch(env.DB, statements);
   return results.reduce<Record<string, number>>((counts: Record<string, number>, result: { meta: { changes?: number } }, index: number) => {
     counts[`delete_${index}`] = result.meta.changes ?? 0;
     return counts;

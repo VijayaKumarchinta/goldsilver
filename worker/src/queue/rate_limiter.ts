@@ -1,1 +1,63 @@
-// Rate limiter for Telegram sends. Token bucket that keeps the bot under\n// Telegram's published limits (~1 message/sec per chat, ~30 msg/sec bulk).\n//\n// This is the feature designed in README §2.2 / §13 but not yet built.\n// The default bucket is 25/sec (Config.SEND_RATE_PER_SEC).\n\nimport type { Env } from \"../env.js\";\n\nexport interface RateLimiter {\n  /** Wait until a token is available, then consume it. Throws on shutdown. */\n  wait(): Promise<void>;\n  /** Current bucket state for diagnostics. */\n  state(): { tokens: number; lastRefill: number; capacity: number; refillPerMs: number };\n}\n\nconst DEFAULT_RATE_PER_SEC = 25;\nconst MIN_RATE_PER_SEC = 1;\nconst MAX_RATE_PER_SEC = 100;\n\nexport function createRateLimiter(env: Env): RateLimiter {\n  const rate = Math.max(\n    MIN_RATE_PER_SEC,\n    Math.min(MAX_RATE_PER_SEC, Number(env.SEND_RATE_PER_SEC ?? DEFAULT_RATE_PER_SEC)),\n  );\n  const capacity = rate; // start full\n  const refillPerMs = rate / 1000;\n\n  let tokens = capacity;\n  let lastRefill = Date.now();\n  let shutDown = false;\n\n  return {\n    wait: async () => {\n      if (shutDown) throw new Error(\"rate_limiter_shutdown\");\n\n      const now = Date.now();\n      const elapsed = now - lastRefill;\n      if (elapsed > 0) {\n        tokens = Math.min(capacity, tokens + elapsed * refillPerMs);\n        lastRefill = now;\n      }\n\n      if (tokens >= 1) {\n        tokens -= 1;\n        return;\n      }\n\n      // Wait until the next token is available.\n      const waitMs = (1 - tokens) / refillPerMs;\n      await sleep(Math.min(waitMs, 5000)); // cap the wait to avoid hanging forever\n    },\n\n    state: () => ({\n      tokens,\n      lastRefill,\n      capacity,\n      refillPerMs,\n    }),\n  };\n}\n\nfunction sleep(ms: number): Promise<void> {\n  return new Promise((resolve) => setTimeout(resolve, ms));\n}\n
+// Rate limiter for Telegram sends. Token bucket that keeps the bot under
+// Telegram's published limits (~1 message/sec per chat, ~30 msg/sec bulk).
+//
+// This is the feature designed in README §2.2 / §13 but not yet built.
+// The default bucket is 25/sec (Config.SEND_RATE_PER_SEC).
+import { type Env } from "../env.js";
+
+export interface RateLimiter {
+  /** Wait until a token is available, then consume it. Throws on shutdown. */
+  wait(): Promise<void>;
+  /** Current bucket state for diagnostics. */
+  state(): { tokens: number; lastRefill: number; capacity: number; refillPerMs: number };
+}
+
+const DEFAULT_RATE_PER_SEC = 25;
+const MIN_RATE_PER_SEC = 1;
+const MAX_RATE_PER_SEC = 100;
+
+export function createRateLimiter(env: Env): RateLimiter {
+  const rate = Math.max(
+    MIN_RATE_PER_SEC,
+    Math.min(MAX_RATE_PER_SEC, Number(env.SEND_RATE_PER_SEC ?? DEFAULT_RATE_PER_SEC)),
+  );
+  const capacity = rate; // start full
+  const refillPerMs = rate / 1000;
+
+  let tokens = capacity;
+  let lastRefill = Date.now();
+  let shutDown = false;
+
+  return {
+    wait: async () => {
+      if (shutDown) throw new Error("rate_limiter_shutdown");
+
+      const now = Date.now();
+      const elapsed = now - lastRefill;
+      if (elapsed > 0) {
+        tokens = Math.min(capacity, tokens + elapsed * refillPerMs);
+        lastRefill = now;
+      }
+
+      if (tokens >= 1) {
+        tokens -= 1;
+        return;
+      }
+
+      // Wait until the next token is available.
+      const waitMs = (1 - tokens) / refillPerMs;
+      await sleep(Math.min(waitMs, 5000)); // cap the wait to avoid hanging forever
+    },
+
+    state: () => ({
+      tokens,
+      lastRefill,
+      capacity,
+      refillPerMs,
+    }),
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

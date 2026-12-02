@@ -57,6 +57,7 @@ Slots are idempotent by primary key, so the same minute never sends twice:
 Vars live in `wrangler.toml`. Secrets never do.
 
 ```bash
+# Worker secrets (never in source). Copy the values from your deployment config.
 npx wrangler secret put TELEGRAM_BOT_TOKEN
 npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
 npx wrangler secret put ADMIN_TOKEN
@@ -85,11 +86,34 @@ npm run db:remote                       # apply migrations in order
 
 npx wrangler deploy                     # prints https://goldbot-api.<sub>.workers.dev
 npx wrangler tail                       # watch the first ticks
+```
 
+## Configure Telegram and webhook
+
+Set the secrets (never in source, always via `wrangler secret put`):
+
+```bash
+npx wrangler secret put TELEGRAM_BOT_TOKEN
+npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
+npx wrangler secret put ADMIN_TOKEN
+npx wrangler secret put LLM_API_KEY        # only when AI_MESSAGE_ENABLED=1
+```
+
+Then register the Telegram webhook:
+
+```bash
 TELEGRAM_BOT_TOKEN=... \
-WEBHOOK_URL=https://goldbot-api.<sub>.workers.dev \
 TELEGRAM_WEBHOOK_SECRET=... \
   npm run webhook:set
+```
+
+This calls Telegram's `setWebhook` with `allowed_updates=["message", "callback_query", "my_chat_member"]` and the webhook endpoint `{workers_dev_url}/api/telegram/webhook`.
+
+Set the dashboard API base:
+
+```bash
+cd ../frontend
+VITE_API_BASE=https://goldbot-api.<sub>.workers.dev/api npm run build
 ```
 
 Dashboard:

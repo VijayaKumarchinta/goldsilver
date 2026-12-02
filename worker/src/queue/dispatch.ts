@@ -95,26 +95,8 @@ function finishStatementAsStatements(
   now: Date,
 ): Array<{ sql: string; params?: unknown[] }> {
   const stmt = finishStatement(env, job, outcome, now);
-  // finishStatement returns a D1PreparedStatement; for batch() we need the
-  // raw SQL and params. Reconstruct them here.
-  const iso = now.toISOString();
-
-  if (outcome.ok) {
-    return [{ sql: `UPDATE jobs SET status = 'sent', last_error = NULL, lease_until = NULL, sent_at = ?, updated_at = ? WHERE id = ?`, params: [iso, iso, job.id] }];
-  }
-
-  const detail = outcome.detail.slice(0, 240);
-
-  if (outcome.terminal) {
-    return [{ sql: `UPDATE jobs SET status = 'dead', last_error = ?, lease_until = NULL, updated_at = ? WHERE id = ?`, params: [detail, iso, job.id] }];
-  }
-
-  if (job.attempts >= MAX_ATTEMPTS) {
-    return [{ sql: `UPDATE jobs SET status = 'failed', last_error = ?, lease_until = NULL, updated_at = ? WHERE id = ?`, params: [detail, iso, job.id] }];
-  }
-
-  const delay = retryDelay(job.attempts, outcome.retryAfter);
-  return [{ sql: `UPDATE jobs SET status = 'retry', last_error = ?, lease_until = NULL, next_attempt_at = ?, updated_at = ? WHERE id = ?`, params: [detail, new Date(now.getTime() + delay * 1000).toISOString(), iso, job.id] }];
+  if (stmt.sql) return [stmt];
+  return [];
 }
 
 function retryDelay(attempts: number, retryAfter?: number): number {

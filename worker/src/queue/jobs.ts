@@ -5,7 +5,7 @@
 // The `attempts` counter is incremented inside the claim, so it always reflects
 // real delivery attempts instead of being written back unchanged.
 
-import { all, first, run } from "../db.js";
+import { all, first, run, batch } from "../db.js";
 import type { Env } from "../env.js";
 import type { SendOutcome } from "../telegram/api.js";
 
@@ -75,17 +75,16 @@ export async function enqueueForCadence(
   );
   if (subscribers.length === 0) return 0;
 
-  const statements = subscribers.map((sub) =>
-    env.DB.prepare(
-      `INSERT INTO jobs
-         (chat_id, snapshot_id, kind, slot_key, payload, status, next_attempt_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, '{}', 'pending', ?, ?, ?)
-       ON CONFLICT (chat_id, kind, slot_key) DO NOTHING`,
-    ).bind(sub.chat_id, snapshotId, kind, slotKey, now.toISOString(), now.toISOString(), now.toISOString()),
-  );
+  const statements = subscribers.map((sub) => ({
+    sql: `INSERT INTO jobs
+           (chat_id, snapshot_id, kind, slot_key, payload, status, next_attempt_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, '{}', 'pending', ?, ?, ?)
+         ON CONFLICT (chat_id, kind, slot_key) DO NOTHING`,
+    params: [sub.chat_id, snapshotId, kind, slotKey, now.toISOString(), now.toISOString(), now.toISOString()],
+  }));
 
-  const results = await env.DB.batch(statements);
-  return results.reduce((count: any, result: { meta: { changes: any; }; }) => count + (result.meta.changes ?? 0), 0);
+  const { results } = await batch(env.DB, statements);
+  return results.reduce((count: number, result: { meta: { changes?: number; }; }) => count + (result.meta.changes ?? 0), 0);
 }
 
 export async function reclaimStale(env: Env, now: Date = new Date()): Promise<void> {
@@ -125,43 +124,47 @@ export function finishStatement(
   job: JobRow,
   outcome: SendOutcome,
   now: Date = new Date(),
-): D1PreparedStatement {
+): { sql: string; params?: unknown[] } {
   const iso = now.toISOString();
 
   if (outcome.ok) {
-    return env.DB.prepare(
-      `UPDATE jobs
+    return {
+      sql: `UPDATE jobs
           SET status = 'sent', last_error = NULL, lease_until = NULL,
               sent_at = ?, updated_at = ?
         WHERE id = ?`,
-    ).bind(iso, iso, job.id);
+      params: [iso, iso, job.id],
+    };
   }
 
   const detail = outcome.detail.slice(0, 240);
 
   if (outcome.terminal) {
-    return env.DB.prepare(
-      `UPDATE jobs
+    return {
+      sql: `UPDATE jobs
           SET status = 'dead', last_error = ?, lease_until = NULL, updated_at = ?
         WHERE id = ?`,
-    ).bind(detail, iso, job.id);
+      params: [detail, iso, job.id],
+    };
   }
 
   if (job.attempts >= MAX_ATTEMPTS) {
-    return env.DB.prepare(
-      `UPDATE jobs
+    return {
+      sql: `UPDATE jobs
           SET status = 'failed', last_error = ?, lease_until = NULL, updated_at = ?
         WHERE id = ?`,
-    ).bind(detail, iso, job.id);
+      params: [detail, iso, job.id],
+    };
   }
 
   const delay = retryDelay(job.attempts, outcome.retryAfter);
-  return env.DB.prepare(
-    `UPDATE jobs
+  return {
+    sql: `UPDATE jobs
         SET status = 'retry', last_error = ?, lease_until = NULL,
             next_attempt_at = ?, updated_at = ?
       WHERE id = ?`,
-  ).bind(detail, new Date(now.getTime() + delay * 1000).toISOString(), iso, job.id);
+    params: [detail, new Date(now.getTime() + delay * 1000).toISOString(), iso, job.id],
+  };
 }
 
 export function retryDelay(attempts: number, retryAfter?: number): number {

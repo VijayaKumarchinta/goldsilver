@@ -5,10 +5,22 @@
 // the newest 60.
 
 import { all } from "../db.js";
+import type { Env } from "../env.js";
 import type { Snapshot } from "./snapshot.js";
 
-const DEFAULT_Z = 2.5;
+const MIN_Z = 0.1;
+const MAX_Z = 10;
 const WINDOW_POINTS = 60;
+
+export const DEFAULT_Z = 2.5;
+
+function configThreshold(env: Env): number {
+  const raw = env.ANOMALY_Z_THRESHOLD;
+  if (raw === undefined || raw === "") return DEFAULT_Z;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < MIN_Z || parsed > MAX_Z) return DEFAULT_Z;
+  return parsed;
+}
 
 export interface AlertTarget {
   chat_id: number;
@@ -51,7 +63,7 @@ export function zScore(current: number, history: number[]): number {
 }
 
 export async function findAlertTargets(
-  db: D1Database,
+  env: Env,
   snapshot: Snapshot,
   now: Date = new Date(),
 ): Promise<AlertTarget[]> {
@@ -60,15 +72,15 @@ export async function findAlertTargets(
     const current = snapshot.metals[symbol]?.inr_per_gram;
     if (typeof current !== "number") continue;
 
-    const history = await recentPrices(db, symbol, now);
+    const history = await recentPrices(env.DB, symbol, now);
     if (history.length === 0) continue;
 
     const z = zScore(current, history);
-    if (Math.abs(z) < DEFAULT_Z) continue;
+    if (Math.abs(z) < configThreshold(env)) continue;
 
     const metalName = symbol === "XAU" ? "gold" : "silver";
     const subscribers = await all<{ chat_id: number; alert_z: number | null }>(
-      db,
+      env.DB,
       `SELECT s.chat_id, s.alert_z
          FROM subscriptions s
          JOIN chats c ON c.chat_id = s.chat_id
@@ -80,7 +92,7 @@ export async function findAlertTargets(
     );
 
     for (const sub of subscribers) {
-      const threshold = sub.alert_z ?? DEFAULT_Z;
+      const threshold = sub.alert_z ?? configThreshold(env);
       if (Math.abs(z) < threshold) continue;
       targets.push({
         chat_id: sub.chat_id,
