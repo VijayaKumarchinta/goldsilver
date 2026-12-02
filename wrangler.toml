@@ -8,6 +8,7 @@ compatibility_date = "2026-12-02"
 VITE_API_BASE = "https://goldbot-api.vijayakumar-chinta15.workers.dev"
 
 [build]
+command = "cd frontend && npm run build"
 pages_build_output_dir = "frontend/dist"
 
 # Pages project name (do not change).
