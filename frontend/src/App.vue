@@ -7,7 +7,7 @@ import PurityTable from './components/PurityTable.vue'
 import { useApi } from './composables/useApi'
 import { money } from './utils/format.js'
 
-const { prices, chart, logsData, purity, marketOpen, loading, error, refreshChart, retryLoad } = useApi()
+const { prices, chart, logsData, purity, marketOpen, loading, error, refreshChart } = useApi()
 const chartRange = ref('1D')
 
 function parseDate(value) {
@@ -206,7 +206,6 @@ function onRangeChange(range) {
       </section>
 
       <div v-if="error" class="dashboard-alert" role="alert">{{ error }}</div>
-      <button v-if="error" type="button" class="retry-btn" @click="retryLoad()">Retry load</button>
       <p class="sr-only" aria-live="polite" aria-atomic="true">{{ feedAnnouncement }}</p>
       <p class="sr-only" aria-live="polite" aria-atomic="true">{{ deliveryAnnouncement }}</p>
       <p class="sr-only" aria-live="polite" aria-atomic="true">{{ dataAnnouncement }}</p>
