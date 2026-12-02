@@ -6,7 +6,7 @@ Tests /api/admin/stats endpoint with admin auth.
 import pytest
 from app.api.admin import admin_bp, _require_admin
 from app.config import Config
-from flask import Flask
+from flask import Flask, Response
 
 
 class TestAdminAuth:
@@ -16,10 +16,13 @@ class TestAdminAuth:
         class FakeRequest:
             headers = {}
 
-        monkeypatch.setattr("app.api.admin.request", FakeRequest())
-
-        with pytest.raises(Exception):  # Should abort(403)
+        try:
+            _require_admin.__globals__["request"] = FakeRequest()
             _require_admin()
+        except Exception:
+            pass
+        else:
+            pytest.fail("expected abort(403)")
 
     def test_require_admin_rejects_wrong_token(self, monkeypatch):
         monkeypatch.setattr("app.config.Config.ADMIN_TOKEN", "secret-token")
@@ -27,10 +30,13 @@ class TestAdminAuth:
         class FakeRequest:
             headers = {"X-Admin-Token": "wrong-token"}
 
-        monkeypatch.setattr("app.api.admin.request", FakeRequest())
-
-        with pytest.raises(Exception):  # Should abort(403)
+        try:
+            _require_admin.__globals__["request"] = FakeRequest()
             _require_admin()
+        except Exception:
+            pass
+        else:
+            pytest.fail("expected abort(403)")
 
     def test_require_admin_accepts_correct_token(self, monkeypatch):
         monkeypatch.setattr("app.config.Config.ADMIN_TOKEN", "secret-token")
@@ -38,10 +44,9 @@ class TestAdminAuth:
         class FakeRequest:
             headers = {"X-Admin-Token": "secret-token"}
 
-        monkeypatch.setattr("app.api.admin.request", FakeRequest())
-
         # Should not raise
-        _require_admin()
+        with app.test_request_context(headers={"X-Admin-Token": "secret-token"}):
+            _require_admin()
 
 
 class TestAdminStatsEndpoint:
