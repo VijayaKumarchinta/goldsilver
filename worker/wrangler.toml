@@ -25,8 +25,6 @@ migrations_dir = "migrations"
 # production; "*" is enough while only public GET routes are exposed.
 # Frontend: https://<pages-project>.pages.dev or your custom domain (GoldSilver).
 ALLOWED_ORIGIN = "https://goldbot-dashboard-dep.pages.dev"
-# Constant repo origin. CI overrides ALLOWED_ORIGIN with the current Pages
-# origin at deploy time when the preview domain changes every deployment.
 UPDATE_INTERVAL_MINUTES = "10"
 CHART_SNAPSHOT_MINUTES = "5"
 FEED_STALE_SECONDS = "300"
