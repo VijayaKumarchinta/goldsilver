@@ -256,10 +256,13 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
         );
       }
       case "/api/prices/latest":
+      case "/prices/latest":
         return pricesLatest(env);
       case "/api/prices/purity":
+      case "/prices/purity":
         return purity(env);
       case "/api/logs":
+      case "/logs":
         return logs(env, request);
       case "/api/admin/stats":
         return adminStats(env, request);
@@ -268,8 +271,8 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
       case "/api/health/ready":
         return ready(env);
       default:
-        if (path.startsWith("/api/prices/chart/")) {
-          return json(env, await chartHistory(env.DB, path.slice("/api/prices/chart/".length)));
+        if (path.startsWith("/api/prices/chart/") || path.startsWith("/prices/chart/")) {
+          return json(env, await chartHistory(env.DB, path.replace(/^\/?api\/prices\/chart\//, "")));
         }
         return json(env, { error: "not found" }, 404);
     }
