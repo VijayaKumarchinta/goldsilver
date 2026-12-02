@@ -16,15 +16,8 @@ if (!token || !url || !secret) {
 }
 
 const endpoint = `${url.replace(/\/+$/, "")}/api/telegram/webhook`;
-const response = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
+const response = await fetch(`https://api.telegram.org/bot${token}/setWebhook?url=${encodeURIComponent(endpoint)}&secret_token=${encodeURIComponent(secret)}&allowed_updates=message,callback_query,my_chat_member`, {
   method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({
-    url: endpoint,
-    secret_token: secret,
-    allowed_updates: ["message", "callback_query", "my_chat_member"],
-    drop_pending_updates: false,
-  }),
 });
 
 const body = await response.json();
