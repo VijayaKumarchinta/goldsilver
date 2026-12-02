@@ -12,11 +12,11 @@ crons = ["* * * * *", "0 0 * * *"]
 # D1 database binding. Production: create with `npx wrangler d1 create goldbot`,
 # then set `database_id` below and `npx wrangler d1 migrations apply`.
 [[d1_databases]]
-binding = "DB"
+binding = "goldbot"
 database_name = "goldbot"
 # Temporary local placeholder keeps `wrangler dev --local` working without a
 # real account; set to the real id before production deploy.
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "0d1440da-f58c-45ac-8163-e4e40c0c9c82"
 migrations_dir = "migrations"
 
 # Non-secret configuration.
