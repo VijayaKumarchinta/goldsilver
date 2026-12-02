@@ -7,6 +7,9 @@ compatibility_date = "2026-12-02"
 [env.production]
 VITE_API_BASE = "https://goldbot-api.vijayakumar-chinta15.workers.dev"
 
+[build]
+pages_build_output_dir = ".\frontend\dist"
+
 # Pages project name (do not change).
 name = "goldbot-dashboard"
 compatibility_date = "2026-12-02"
