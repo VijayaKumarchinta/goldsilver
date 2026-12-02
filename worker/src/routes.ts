@@ -184,7 +184,11 @@ async function telegramWebhook(env: Env, request: Request): Promise<Response> {
   if (!env.TELEGRAM_WEBHOOK_SECRET) {
     return json(env, { error: "webhook secret is not configured" }, 503);
   }
-  const provided = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+  // Telegram sends the secret as a query parameter on the POST URL, not a
+  // header, so read it from the URL first and fall back to the header.
+  let provided: string | null = request.url.includes("secret_token")
+    ? new URL(request.url).searchParams.get("secret_token") ?? null
+    : request.headers.get("X-Telegram-Bot-Api-Secret-Token");
   if (!provided || provided !== env.TELEGRAM_WEBHOOK_SECRET) {
     return json(env, { error: "forbidden" }, 403);
   }
