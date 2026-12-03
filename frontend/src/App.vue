@@ -328,8 +328,7 @@ function onRangeChange(range) {
             <template v-else><span aria-hidden="true">-</span><span class="sr-only">Gold price unavailable</span></template>
           </p>
           <div class="quote-details">
-            <span>{{ gold ? `${money(gold.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
-                            <span v-if="priceView === 'inr'">{{ gold ? `${money(gold.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
+            <span v-if="priceView === 'inr'">{{ gold ? `${money(gold.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
             <span v-else-if="priceView === 'tax'">{{ gold ? `${money(gold.inr_tax_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
           </div>
           <div class="quote-source">
@@ -362,8 +361,7 @@ function onRangeChange(range) {
             <template v-else><span aria-hidden="true">-</span><span class="sr-only">Silver price unavailable</span></template>
           </p>
           <div class="quote-details">
-            <span>{{ silver ? `${money(silver.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
-                            <span v-if="priceView === 'inr'">{{ silver ? `${money(silver.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
+            <span v-if="priceView === 'inr'">{{ silver ? `${money(silver.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
             <span v-else-if="priceView === 'tax'">{{ silver ? `${money(silver.inr_tax_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
           </div>
           <div class="quote-source">
