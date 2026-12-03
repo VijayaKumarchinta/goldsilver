@@ -192,7 +192,14 @@ function toNumber(value) {
 // USD/oz figure is only a reference rate shown alongside, not the base.
 const TAX_MULTIPLIER = 1.1845
 
-function spotPrice(quote) {
+function spotPricePerGram(quote) {
+  if (!quote) return null
+  const perGram = toNumber(quote.inr_per_gram)
+  if (perGram == null) return null
+  return money(perGram, 2)
+}
+
+function spotPrice10g(quote) {
   if (!quote) return null
   const perGram = toNumber(quote.inr_per_gram)
   if (perGram == null) return null
@@ -204,13 +211,6 @@ function spotPriceExTax(quote) {
   const perGram = toNumber(quote.inr_per_gram)
   if (perGram == null) return null
   return money(perGram * 10 * TAX_MULTIPLIER, 2)
-}
-
-function spotPricePerGram(quote) {
-  if (!quote) return null
-  const perGram = toNumber(quote.inr_per_gram)
-  if (perGram == null) return null
-  return money(perGram, 2)
 }
 
 function changePercent(quote) {
@@ -337,21 +337,22 @@ function onRangeChange(range) {
             <div>
               <span class="quote-symbol">SPOT</span>
               <h2>Gold</h2>
-              <p class="quote-hint">Indian spot price for a full 10 g bar, including import duty and GST.</p>
+              <p class="quote-hint">Indian spot price, including import duty and GST.</p>
             </div>
             <span class="quote-state" :class="{ stale: gold?.feed_status !== 'LIVE' }">
               {{ feedLabel(gold) }}
             </span>
           </div>
           <p class="quote-value">
-            <span v-if="spotPrice(gold)">{{ spotPrice(gold) }}</span>
+            <span v-if="spotPrice10g(gold)">{{ spotPrice10g(gold) }}</span>
             <template v-else><span aria-hidden="true">-</span><span class="sr-only">Gold price unavailable</span></template>
           </p>
           <div class="quote-details">
-            <span class="quote-detail-label">Per 10 g</span>
-            <span v-if="gold">{{ spotPrice(gold) }}</span>
+            <span class="quote-detail-label">Per g</span>
+            <span v-if="gold">{{ spotPricePerGram(gold) }}</span>
             <span class="quote-detail-sep">·</span>
-            <span class="quote-detail-sub" v-if="gold">{{ spotPricePerGram(gold) }} / g</span>
+            <span class="quote-detail-tax" v-if="gold">{{ spotPrice10g(gold) }} / 10 g</span>
+            <span class="quote-detail-taxsep">·</span>
             <span class="quote-detail-tax" v-if="gold">{{ spotPriceExTax(gold) }} incl. tax</span>
           </div>
           <div class="quote-source">
@@ -369,21 +370,22 @@ function onRangeChange(range) {
             <div>
               <span class="quote-symbol">SPOT</span>
               <h2>Silver</h2>
-              <p class="quote-hint">Indian spot price for a full 10 g bar, including import duty and GST.</p>
+              <p class="quote-hint">Indian spot price, including import duty and GST.</p>
             </div>
             <span class="quote-state" :class="{ stale: silver?.feed_status !== 'LIVE' }">
               {{ feedLabel(silver) }}
             </span>
           </div>
           <p class="quote-value">
-            <span v-if="spotPrice(silver)">{{ spotPrice(silver) }}</span>
+            <span v-if="spotPrice10g(silver)">{{ spotPrice10g(silver) }}</span>
             <template v-else><span aria-hidden="true">-</span><span class="sr-only">Silver price unavailable</span></template>
           </p>
           <div class="quote-details">
-            <span class="quote-detail-label">Per 10 g</span>
-            <span v-if="silver">{{ spotPrice(silver) }}</span>
+            <span class="quote-detail-label">Per g</span>
+            <span v-if="silver">{{ spotPricePerGram(silver) }}</span>
             <span class="quote-detail-sep">·</span>
-            <span class="quote-detail-sub" v-if="silver">{{ spotPricePerGram(silver) }} / g</span>
+            <span class="quote-detail-tax" v-if="silver">{{ spotPrice10g(silver) }} / 10 g</span>
+            <span class="quote-detail-taxsep">·</span>
             <span class="quote-detail-tax" v-if="silver">{{ spotPriceExTax(silver) }} incl. tax</span>
           </div>
           <div class="quote-source">
@@ -672,8 +674,7 @@ function onRangeChange(range) {
 
 .quote-details { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-height: 18px; color: var(--ink-2); font-size: 12px; }
 .quote-details .quote-detail-label { color: var(--mute); font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; }
-.quote-detail-sep { color: var(--line); }
-.quote-detail-sub { color: var(--ink-2); }
+.quote-detail-sep, .quote-detail-taxsep { color: var(--line); }
 .quote-detail-tax { color: var(--mute); }
 .quote-source { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin: 8px 0 4px; color: var(--mute); font-size: 10.5px; }
 .quote-change { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; margin-top: auto; padding-top: 11px; border-top: 1px solid var(--line); font-size: 11px; }
