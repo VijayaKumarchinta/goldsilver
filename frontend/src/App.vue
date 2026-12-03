@@ -9,8 +9,6 @@ import { money } from './utils/format.js'
 
 const { prices, chart, logsData, purity, marketOpen, loading, error, refreshChart } = useApi()
 const chartRange = ref('1D')
-// One shared view for both spot cards, so they can never disagree.
-const priceView = ref('inr')
 
 function parseDate(value) {
   if (!value) return null
@@ -184,13 +182,25 @@ const nextSendText = computed(() => {
   return date.getTime() <= Date.now() + 60000 ? 'Due now' : formatDateTime(value)
 })
 
-function displayPrice(quote) {
-  if (!quote) return null
-  return money(quote.inr_tax_10g, 2)
+function toNumber(value) {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
 }
 
-function displayUnit() {
-  return 'Rs per 10 g (incl. tax)'
+// The headline spot price is the international (USD/oz) rate converted to
+// rupees per 10 g; the India tax-inclusive price is shown as a secondary line.
+function spotPrice(quote) {
+  if (!quote) return null
+  const per10g = toNumber(quote.usd_oz) == null ? null : toNumber(quote.usd_oz) * 10
+  const usdToInr = toNumber(prices.value?.fx?.USD_INR)
+  if (per10g == null || usdToInr == null) return null
+  return money(per10g * usdToInr, 2)
+}
+
+function spotPriceUsd(quote) {
+  if (!quote) return null
+  const usd = toNumber(quote.usd_oz)
+  return usd == null ? null : `$${usd.toFixed(2)}/oz`
 }
 
 function changePercent(quote) {
@@ -316,20 +326,24 @@ function onRangeChange(range) {
           <div class="quote-heading">
             <div>
               <span class="quote-symbol">SPOT</span>
-              <h2>Gold * {{ displayUnit() }}</h2>
-              <p class="quote-hint">India prices for the full 10 g bar, including import duty and GST.</p>
+              <h2>Gold * international spot</h2>
+              <p class="quote-hint">Gold in USD/oz, converted to rupees. Indian duties, GST and local premiums are not included.</p>
             </div>
             <span class="quote-state" :class="{ stale: gold?.feed_status !== 'LIVE' }">
               {{ feedLabel(gold) }}
             </span>
           </div>
           <p class="quote-value">
-            <span v-if="displayPrice(gold)">{{ displayPrice(gold) }}</span>
+            <span v-if="spotPrice(gold)">{{ spotPrice(gold) }}</span>
             <template v-else><span aria-hidden="true">-</span><span class="sr-only">Gold price unavailable</span></template>
           </p>
           <div class="quote-details">
-            <span v-if="priceView === 'inr'">{{ gold ? `${money(gold.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
-            <span v-else-if="priceView === 'tax'">{{ gold ? `${money(gold.inr_tax_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
+            <span class="quote-detail-label">India (tax incl.)</span>
+            <span>{{ gold ? `${money(gold.inr_tax_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
+            <span v-if="gold">{{ money(toNumber(gold.inr_per_gram) * 10, 2) }} / 10 g (excl. tax)</span>
+          </div>
+          <div class="quote-detail-side">
+            <span>{{ spotPriceUsd(gold) }}</span>
           </div>
           <div class="quote-source">
             <span>{{ gold?.source || 'gold-api.com' }}</span>
@@ -339,30 +353,30 @@ function onRangeChange(range) {
             <span>Change today</span>
             <strong>{{ changeLabel(gold) }}</strong>
           </div>
-          <div class="quote-view" role="group" aria-label="Gold price display">
-            <button type="button" :aria-pressed="priceView === 'inr'" @click="priceView = 'inr'">INR spot</button>
-            <button type="button" :aria-pressed="priceView === 'tax'" @click="priceView = 'tax'">India (tax)</button>
-          </div>
         </article>
 
         <article class="quote-card silver-quote">
           <div class="quote-heading">
             <div>
               <span class="quote-symbol">SPOT</span>
-              <h2>Silver * {{ displayUnit() }}</h2>
-              <p class="quote-hint">India prices for the full 10 g bar, including import duty and GST.</p>
+              <h2>Silver * international spot</h2>
+              <p class="quote-hint">Silver in USD/oz, converted to rupees. Indian duties, GST and local premiums are not included.</p>
             </div>
             <span class="quote-state" :class="{ stale: silver?.feed_status !== 'LIVE' }">
               {{ feedLabel(silver) }}
             </span>
           </div>
           <p class="quote-value">
-            <span v-if="displayPrice(silver)">{{ displayPrice(silver) }}</span>
+            <span v-if="spotPrice(silver)">{{ spotPrice(silver) }}</span>
             <template v-else><span aria-hidden="true">-</span><span class="sr-only">Silver price unavailable</span></template>
           </p>
           <div class="quote-details">
-            <span v-if="priceView === 'inr'">{{ silver ? `${money(silver.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
-            <span v-else-if="priceView === 'tax'">{{ silver ? `${money(silver.inr_tax_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
+            <span class="quote-detail-label">India (tax incl.)</span>
+            <span>{{ silver ? `${money(silver.inr_tax_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
+            <span v-if="silver">{{ money(toNumber(silver.inr_per_gram) * 10, 2) }} / 10 g (excl. tax)</span>
+          </div>
+          <div class="quote-detail-side">
+            <span>{{ spotPriceUsd(silver) }}</span>
           </div>
           <div class="quote-source">
             <span>{{ silver?.source || 'gold-api.com' }}</span>
@@ -371,10 +385,6 @@ function onRangeChange(range) {
           <div class="quote-change" :class="changeClass(silver)">
             <span>Change today</span>
             <strong>{{ changeLabel(silver) }}</strong>
-          </div>
-          <div class="quote-view" role="group" aria-label="Silver price display">
-            <button type="button" :aria-pressed="priceView === 'inr'" @click="priceView = 'inr'">INR spot</button>
-            <button type="button" :aria-pressed="priceView === 'tax'" @click="priceView = 'tax'">India (tax)</button>
           </div>
         </article>
       </section>
@@ -652,7 +662,21 @@ function onRangeChange(range) {
   line-height: 1;
 }
 
-.quote-details { display: flex; flex-wrap: wrap; gap: 8px 18px; min-height: 18px; color: var(--ink-2); font-size: 12px; }
+.quote-details { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; min-height: 18px; color: var(--ink-2); font-size: 12px; }
+.quote-details .quote-detail-label { color: var(--mute); font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; }
+.quote-detail-side {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  flex: 1 1 100%;
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.quote-detail-side span:first-child { font-weight: 700; color: var(--ink); }
 .quote-source { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin: 8px 0 4px; color: var(--mute); font-size: 10.5px; }
 .quote-change { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; margin-top: auto; padding-top: 11px; border-top: 1px solid var(--line); font-size: 11px; }
 .quote-change span { color: var(--mute); }
@@ -661,30 +685,6 @@ function onRangeChange(range) {
 .change-down strong { color: var(--down); }
 .change-neutral strong { color: var(--ink-2); }
 
-.quote-view {
-  display: flex;
-  align-self: flex-start;
-  gap: 2px;
-  margin-top: 10px;
-  padding: 2px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--bg);
-}
-.quote-view button {
-  padding: 4px 10px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--mute);
-  font-size: 10.5px;
-  font-weight: 750;
-}
-.quote-view button[aria-pressed="true"] {
-  background: var(--panel);
-  color: var(--ink);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, .1);
-}
 
 .analysis-grid {
   display: grid;
