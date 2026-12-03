@@ -191,6 +191,51 @@ function toNumber(value) {
 // already in rupees and is multiplied by (1 + tax rate). The international
 // USD/oz figure is only a reference rate shown alongside, not the base.
 const TAX_MULTIPLIER = 1.1845
+const TROY_OUNCE_GRAMS = 31.1034768
+const DUTY_PERCENT = 15
+const GST_PERCENT = 3
+
+function spotRateFx() {
+  return toNumber(prices.value?.fx?.USD_INR)
+}
+
+function spotQuoteFx(quote) {
+  const usd = toNumber(quote?.usd_oz)
+  const fx = spotRateFx()
+  if (usd == null || fx == null) return null
+  return usd * fx
+}
+
+// Landed price per gram before duty/GST rounding: USD/oz x USD/INR / grams per troy oz.
+function spotBasePerGram(quote) {
+  const usd = spotQuoteFx(quote)
+  if (usd == null) return null
+  return usd / TROY_OUNCE_GRAMS
+}
+
+// Duty is charged on the converted spot, then GST on the duty-paid value, so
+// the two levies compound: (1 + duty) * (1 + gst) - 1.
+function spotTaxPercent(dutyPercent, gstPercent) {
+  return ((1 + dutyPercent / 100) * (1 + gstPercent / 100) - 1) * 100
+}
+
+function spotTaxedPerGram(quote) {
+  const base = spotBasePerGram(quote)
+  if (base == null) return null
+  return base * (1 + DUTY_PERCENT / 100) * (1 + GST_PERCENT / 100)
+}
+
+function spotTaxAmount10g(quote) {
+  const base = spotBasePerGram(quote)
+  if (base == null) return null
+  return base * ((1 + DUTY_PERCENT / 100) * (1 + GST_PERCENT / 100) - 1) * 10
+}
+
+function spotTaxed10g(quote) {
+  const base = spotBasePerGram(quote)
+  if (base == null) return null
+  return base * (1 + DUTY_PERCENT / 100) * (1 + GST_PERCENT / 100) * 10
+}
 
 function spotPricePerGram(quote) {
   if (!quote) return null
@@ -347,10 +392,6 @@ function onRangeChange(range) {
             <span class="quote-detail-taxsep">·</span>
             <span class="quote-detail-tax" v-if="gold">{{ spotPriceExTax(gold) }} incl. tax</span>
           </div>
-          <div class="quote-source">
-            <span>{{ gold?.source || 'gold-api.com' }}</span>
-
-          </div>
           <div class="quote-change" :class="changeClass(gold)">
             <span>Change today</span>
             <strong>{{ changeLabel(gold) }}</strong>
@@ -378,9 +419,6 @@ function onRangeChange(range) {
             <span class="quote-detail-sep">·</span>
             <span class="quote-detail-taxsep">·</span>
             <span class="quote-detail-tax" v-if="silver">{{ spotPriceExTax(silver) }} incl. tax</span>
-          </div>
-          <div class="quote-source">
-            <span>{{ silver?.source || 'gold-api.com' }}</span>
           </div>
           <div class="quote-change" :class="changeClass(silver)">
             <span>Change today</span>
@@ -486,15 +524,34 @@ function onRangeChange(range) {
       </section>
 
       <section class="calc-section" aria-labelledby="calc-title">
-        <h2 id="calc-title">How International Spot Prices Are Calculated</h2>
+        <h2 id="calc-title">How These Prices Are Calculated</h2>
         <p>
-          International gold and silver prices are quoted in USD per troy ounce.
-          Bullion Desk converts these values into Indian rupees using the current
-          USD/INR exchange rate.
+          International spot is quoted in USD per troy ounce. Bullion Desk converts it
+          to rupees with the current USD/INR rate, then adds Indian import duty and
+          GST. Duty is charged on the converted spot and GST on the duty-paid value,
+          so the two levies compound rather than simply adding.
         </p>
+
         <p class="calc-constant">1 Troy Ounce = 31.1034768 Grams</p>
-        
-        
+
+        <ol class="calc-formulas">
+          <li><span v-if="gold">{{ spotQuoteFx(gold) ? spotQuoteFx(gold).toFixed(2) : '—' }}</span> = USD/oz × USD/INR
+          </li>
+          <li>{{ spotBasePerGram(gold) ? spotBasePerGram(gold).toFixed(2) : '—' }} = step 1 ÷ 31.1034768 (INR per gram)
+          </li>
+          <li>{{ spotTaxPercent(DUTY_PERCENT, GST_PERCENT).toFixed(2) }}% = (1 + {{ DUTY_PERCENT }}%) × (1 + {{ GST_PERCENT }}%) − 1, the compounded duty + GST rate
+          </li>
+          <li>{{ spotTaxedPerGram(gold) ? spotTaxedPerGram(gold).toFixed(2) : '—' }} = step 2 × (1 + {{ DUTY_PERCENT }}%) × (1 + {{ GST_PERCENT }}%), the landed price per gram
+          </li>
+          <li>{{ spotTaxed10g(gold) ? spotTaxed10g(gold).toFixed(2) : '—' }} per 10 g, of which {{ spotTaxAmount10g(gold) ? spotTaxAmount10g(gold).toFixed(2) : '—' }} is duty + GST
+          </li>
+        </ol>
+
+        <p class="calc-note">
+          Making charges, dealer premiums and local premiums are excluded. The duty and GST
+          rates above are the rates in force for this reading; they are policy inputs and
+          can change.
+        </p>
       </section>
 
       
@@ -741,6 +798,7 @@ function onRangeChange(range) {
 .calc-section h2 { margin: 0 0 8px; color: var(--ink); font-size: 14px; font-weight: 750; }
 .calc-section p { margin: 0 0 8px; }
 .calc-constant { color: var(--gold); font-weight: 700; }
+.calc-note { margin: 8px 0 0; color: var(--mute); font-size: 11.5px; }
 .calc-formulas { margin: 0 0 8px; padding-left: 18px; }
 .calc-formulas li { margin: 2px 0; }
 .calc-formulas code {
