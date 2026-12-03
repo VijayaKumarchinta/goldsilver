@@ -186,25 +186,11 @@ const nextSendText = computed(() => {
 
 function displayPrice(quote) {
   if (!quote) return null
-  const value = priceView.value === 'usd'
-    ? quote.usd_oz
-    : quote.inr_tax_10g
-  if (value === null || value === undefined) return null
-  return priceView.value === 'usd' ? `$${usd(value)}` : money(value, 2)
+  return money(quote.inr_tax_10g, 2)
 }
 
 function displayUnit() {
-  if (priceView.value === 'usd') return '$ per oz'
   return 'Rs per 10 g (incl. tax)'
-}
-
-
-
-function usd(value) {
-  return Number(value).toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })
 }
 
 function changePercent(quote) {
@@ -343,9 +329,8 @@ function onRangeChange(range) {
           </p>
           <div class="quote-details">
             <span>{{ gold ? `${money(gold.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
-                            <span v-if="priceView === 'usd'">{{ gold?.usd_oz ? `$${usd(gold.usd_oz)} / oz` : 'USD - / oz' }}</span>
-            <span v-else-if="priceView === 'tax'">{{ taxLabel(gold) }}</span>
-            <span v-else>{{ gold ? `${money(gold.inr_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
+                            <span v-if="priceView === 'inr'">{{ gold ? `${money(gold.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
+            <span v-else-if="priceView === 'tax'">{{ gold ? `${money(gold.inr_tax_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
           </div>
           <div class="quote-source">
             <span>{{ gold?.source || 'gold-api.com' }}</span>
@@ -358,7 +343,6 @@ function onRangeChange(range) {
           <div class="quote-view" role="group" aria-label="Gold price display">
             <button type="button" :aria-pressed="priceView === 'inr'" @click="priceView = 'inr'">INR spot</button>
             <button type="button" :aria-pressed="priceView === 'tax'" @click="priceView = 'tax'">India (tax)</button>
-            <button type="button" :aria-pressed="priceView === 'usd'" @click="priceView = 'usd'">International</button>
           </div>
         </article>
 
@@ -379,9 +363,8 @@ function onRangeChange(range) {
           </p>
           <div class="quote-details">
             <span>{{ silver ? `${money(silver.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
-                            <span v-if="priceView === 'usd'">{{ silver?.usd_oz ? `$${usd(silver.usd_oz)} / oz` : 'USD - / oz' }}</span>
-            <span v-else-if="priceView === 'tax'">{{ taxLabel(silver) }}</span>
-            <span v-else>{{ silver ? `${money(silver.inr_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
+                            <span v-if="priceView === 'inr'">{{ silver ? `${money(silver.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
+            <span v-else-if="priceView === 'tax'">{{ silver ? `${money(silver.inr_tax_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
           </div>
           <div class="quote-source">
             <span>{{ silver?.source || 'gold-api.com' }}</span>
@@ -394,7 +377,6 @@ function onRangeChange(range) {
           <div class="quote-view" role="group" aria-label="Silver price display">
             <button type="button" :aria-pressed="priceView === 'inr'" @click="priceView = 'inr'">INR spot</button>
             <button type="button" :aria-pressed="priceView === 'tax'" @click="priceView = 'tax'">India (tax)</button>
-            <button type="button" :aria-pressed="priceView === 'usd'" @click="priceView = 'usd'">International</button>
           </div>
         </article>
       </section>

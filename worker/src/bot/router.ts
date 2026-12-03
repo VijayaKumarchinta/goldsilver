@@ -105,23 +105,30 @@ export async function handleUpdate(env: Env, update: Record<string, any>): Promi
   switch (command) {
     case "/start": {
       await reactivate(env, chatId);
-      const existing = await getSubscription(env, chatId);
-      if (!existing) {
+      let sub = await getSubscription(env, chatId);
+      if (!sub) {
+        // First contact: default to both metals, hourly.
         await upsertSubscription(env, chatId, ["gold", "silver"], "hourly");
-      } else if (!existing.enabled) {
+        sub = await getSubscription(env, chatId);
+      } else if (!sub.enabled) {
         // /stop disables the subscription without deleting it. Re-enabling it
         // here is what makes "send /start anytime to rejoin" true; without
         // this, a returning user is welcomed and then never receives anything.
         await upsertSubscription(
           env,
           chatId,
-          existing.metals.length ? existing.metals : ["gold", "silver"],
-          existing.cadence,
-          existing.alert_z,
+          sub.metals.length ? sub.metals : ["gold", "silver"],
+          sub.cadence,
+          sub.alert_z,
           1,
         );
+        sub = await getSubscription(env, chatId);
       }
-      await reply(welcomeText(), mainKeyboard());
+      // Describe the subscription that is actually active now, not a
+      // generic "gold and silver", so a returning user sees the truth.
+      const metals: MetalName[] = sub?.metals?.length ? (sub.metals as MetalName[]) : ["gold", "silver"];
+      const cadence = sub?.cadence ?? "hourly";
+      await reply(welcomeText(metals, CADENCE_LABEL[cadence] ?? cadence), mainKeyboard());
       return;
     }
     case "/subscribe": {
@@ -143,7 +150,7 @@ export async function handleUpdate(env: Env, update: Record<string, any>): Promi
       const sent = await sendMessage(
         env,
         chatId,
-        formatPriceMessage(snapshot, "periodic_update"),
+        formatPriceMessage(snapshot, "periodic_update", { metals: await metalsOf(env, chatId) }),
         // Price messages are plain text with no parse_mode.
         { markdown: false },
       );
@@ -206,7 +213,7 @@ async function handleCallback(env: Env, callback: Record<string, any>): Promise<
       await sendMessage(
         env,
         chatId,
-        formatPriceMessage(snapshot, "periodic_update"),
+        formatPriceMessage(snapshot, "periodic_update", { metals: await metalsOf(env, chatId) }),
         { markdown: false },
       );
     } else {
@@ -290,14 +297,22 @@ function settingsKeyboard() {
   };
 }
 
-function welcomeText(): string {
+function welcomeText(metals: MetalName[], cadence: string): string {
+  const list = metals.join(" and ");
   return [
     "📊 GoldSilver Bot",
     "",
-    "Welcome. I send live gold and silver prices in INR, and I can answer",
-    "questions about stored prices.",
-    "",
+    "Welcome. You will receive " + list + " prices in INR, " + cadence + ".",
     "Prices are global spot converted to INR — not MCX futures or jeweller rates.",
+    "",
+    "Commands:",
+    "/price — current prices right now",
+    "/subscribe [gold|silver] [frequency] — change what you receive",
+    "/settings — see or change your metals and frequency",
+    "/help — all commands",
+    "/stop — unsubscribe",
+    "",
+    "You are subscribed to: " + list,
   ].join("\n");
 }
 

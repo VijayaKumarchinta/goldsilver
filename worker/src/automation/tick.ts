@@ -242,7 +242,12 @@ async function fanOutAlerts(
       snapshotId,
       kind: "alert",
       slotKey: `alert:${target.symbol}:${bucket}`,
-      payload: { symbol: target.symbol, z_score: target.z_score, reason: target.reason },
+      payload: {
+        symbol: target.symbol,
+        z_score: target.z_score,
+        reason: target.reason,
+        metals: target.metals,
+      },
       now,
     });
     if (ok) created += 1;

@@ -5,6 +5,10 @@
 // The formatter performs no price maths; every figure comes from the stored
 // backend snapshot, the same values the dashboard shows.
 
+// The layout is a fixed international spot report: the figures are always the
+// untaxed international quotes. The "INDIA (INCL. TAX)" block is not part of
+// this message, so landed prices are intentionally not printed here.
+
 import type { Snapshot } from "../market/snapshot.js";
 import { normalizeMetals, type MetalName } from "../metals.js";
 import {
@@ -33,14 +37,12 @@ function title(metals: MetalName[]): string {
   return metals[0] === "gold" ? "GOLD MARKET UPDATE" : "SILVER MARKET UPDATE";
 }
 
-function note(taxPercent: number): string[] {
+function note(): string[] {
   return [
     "Note:",
-    "INR values are converted",
+    "INR values represent converted",
     "international spot equivalents.",
-    `India prices include ${taxPercent.toFixed(2)}% import`,
-    "duty and GST on the spot value.",
-    "Making charges and local premiums",
+    "Indian duties, GST and local premiums",
     "are excluded.",
   ];
 }
@@ -50,62 +52,34 @@ export interface FormatOptions {
   metals?: unknown;
 }
 
+/**
+ * One metal's block: the international spot, in the fixed three-line layout.
+ */
 function metalSection(
   name: "GOLD" | "SILVER",
-  usdPerOz: number,
-  perGram: number,
-  per10g: number,
-  taxPerGram: number,
-  taxPer10g: number,
+  metal: Snapshot["metals"]["XAU"],
 ): string[] {
+  if (!metal) return [];
   return [
     `INTERNATIONAL ${name}`,
-    `USD/oz: $${usd(usdPerOz)}`,
-    `INR/gram: ₹${inr(perGram)}`,
-    `INR/10g: ₹${inr(per10g)}`,
-    "",
-    `INDIA (INCL. TAX)`,
-    `INR/gram: ₹${inr(taxPerGram)}`,
-    `INR/10g: ₹${inr(taxPer10g)}`,
-    "",
+    `USD/oz: $${usd(metal.usd_per_oz)}`,
+    `INR/gram: ₹${inr(metal.inr_per_gram)}`,
+    `INR/10g: ₹${inr(metal.inr_per_10g)}`,
   ];
 }
 
-/** Spot and landed sections for one metal, for a periodic message. */
-export function formatPriceMessage(
-  snapshot: Snapshot,
-  _kind: string,
-  options: FormatOptions = {},
-): string {
-  const gold = snapshot.metals.XAU;
-  const silver = snapshot.metals.XAG;
-  if (!gold || !silver) throw new Error("snapshot_not_formattable");
-
+function selectedMetals(snapshot: Snapshot, options: FormatOptions): MetalName[] {
   const metals = normalizeMetals(options.metals);
-  const open = snapshot.market.status === "OPEN";
+  // A selection is only honoured when the snapshot actually holds that metal;
+  // otherwise the message would be missing the price it claims to show.
+  return metals.filter((metal) => Boolean(snapshot.metals[metal === "gold" ? "XAU" : "XAG"]));
+}
+
+function marketLines(snapshot: Snapshot, metals: MetalName[]): string[] {
   const reason = snapshot.market.closed_reason?.toLowerCase();
   const spot = reason ? `${snapshot.market.status} (${reason})` : snapshot.market.status;
 
-  // One "Last updated" for the message: the newest source observation among the
-  // metals this subscriber receives.
-  const observed = (metals.includes("gold") ? [gold.updated_at] : [])
-    .concat(metals.includes("silver") ? [silver.updated_at] : [])
-    .map((value) => Date.parse(value))
-    .filter((value) => Number.isFinite(value));
-  const lastUpdated = observed.length ? new Date(Math.max(...observed)).toISOString() : snapshot.captured_at;
-
-  // One blank line between the metal sections, none where a section is skipped.
-  const sections: string[] = [];
-  if (metals.includes("gold")) {
-    sections.push(metalSection("GOLD", gold.usd_per_oz, gold.inr_per_gram, gold.inr_per_10g, gold.tax_inr_per_gram, gold.tax_inr_per_10g).join("\n"));
-  }
-  if (metals.includes("silver")) {
-    sections.push(metalSection("SILVER", silver.usd_per_oz, silver.inr_per_gram, silver.inr_per_10g, silver.tax_inr_per_gram, silver.tax_inr_per_10g).join("\n"));
-  }
-
-  const lines: string[] = [
-    title(metals),
-    "",
+  const lines = [
     "MARKET STATUS",
     `International Spot: ${spot}`,
     "",
@@ -113,15 +87,36 @@ export function formatPriceMessage(
     `Time: ${formatIstTime(snapshot.captured_at)}`,
     "",
   ];
-  // Each section ends in a blank line, so one blank line separates sections.
-  lines.push(...sections);
+
+  return lines;
+}
+
+/**
+ * Periodic price message. The subscriber's `metals` select which figures are
+ * printed: gold only, silver only, or both when the selection is missing,
+ * empty, or not present in the snapshot.
+ */
+export function formatPriceMessage(
+  snapshot: Snapshot,
+  _kind: string,
+  options: FormatOptions = {},
+): string {
+  const metals = selectedMetals(snapshot, options);
+  if (metals.length === 0) throw new Error("snapshot_not_formattable");
+
+  const blocks = metals.map((metal) =>
+    metalSection(metal === "gold" ? "GOLD" : "SILVER", snapshot.metals[metal === "gold" ? "XAU" : "XAG"]!).join("\n"),
+  );
+
+  const lines: string[] = [title(metals), "", ...marketLines(snapshot, metals)];
+  for (const block of blocks) lines.push(block, "");
   lines.push("CURRENCY", `USD/INR: ${snapshot.fx.USD_INR.toFixed(4)}`, "");
+
   lines.push(`Next update: ${formatIstTime(snapshot.market.next_update_at)}`);
-  if (!open && snapshot.market.next_open_at) {
+  if (snapshot.market.status !== "OPEN" && snapshot.market.next_open_at) {
     lines.push(`Next open: ${formatIstWeekday(snapshot.market.next_open_at)}`);
   }
-  lines.push(`Last updated: ${formatIstTime(lastUpdated)}`, "");
-  lines.push(note(gold.tax_percent).join("\n"));
+  lines.push("", note().join("\n"));
   return lines.join("\n");
 }
 
@@ -134,37 +129,19 @@ export function formatAlertMessage(
   const metals = normalizeMetals(
     options.symbol === "XAU" ? ["gold"] : options.symbol === "XAG" ? ["silver"] : [],
   );
-  const lines = [`${title(metals)}`, `Date: ${formatIstDate(snapshot.captured_at)}`, "", reason, ""];
-  if (metals.includes("gold") && snapshot.metals.XAU) {
-    const gold = snapshot.metals.XAU;
-    lines.push(
-      ...metalSection(
-        "GOLD",
-        gold.usd_per_oz,
-        gold.inr_per_gram,
-        gold.inr_per_10g,
-        gold.tax_inr_per_gram,
-        gold.tax_inr_per_10g,
-      ),
-    );
-  }
-  if (metals.includes("silver") && snapshot.metals.XAG) {
-    const silver = snapshot.metals.XAG;
-    lines.push(
-      ...metalSection(
-        "SILVER",
-        silver.usd_per_oz,
-        silver.inr_per_gram,
-        silver.inr_per_10g,
-        silver.tax_inr_per_gram,
-        silver.tax_inr_per_10g,
-      ),
-    );
+  const known = metals.filter((metal) => Boolean(snapshot.metals[metal === "gold" ? "XAU" : "XAG"]));
+
+  const lines = [`${title(known.length > 0 ? known : metals)}`, `Date: ${formatIstDate(snapshot.captured_at)}`, "", reason, ""];
+  if (known.length > 0) {
+    for (const metal of known) {
+      const symbol = metal === "gold" ? "XAU" : "XAG";
+      const entry = snapshot.metals[symbol];
+      if (!entry) continue;
+      lines.push(...metalSection(metal === "gold" ? "GOLD" : "SILVER", entry));
+    }
+    lines.push("");
   }
   lines.push(`Reading time: ${formatIst(snapshot.metals.XAU?.updated_at ?? snapshot.captured_at)}`);
-  const taxPercent = metals.includes("gold")
-    ? snapshot.metals.XAU?.tax_percent ?? 0
-    : snapshot.metals.XAG?.tax_percent ?? 0;
-  lines.push("", note(taxPercent).join("\n"));
+  lines.push(note().join("\n"));
   return lines.join("\n");
 }

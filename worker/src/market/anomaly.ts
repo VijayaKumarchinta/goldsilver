@@ -7,6 +7,7 @@
 import { all } from "../db.js";
 import type { Env } from "../env.js";
 import type { Snapshot } from "./snapshot.js";
+import { normalizeMetals, type MetalName } from "../metals.js";
 
 const MIN_Z = 0.1;
 const MAX_Z = 10;
@@ -27,6 +28,8 @@ export interface AlertTarget {
   symbol: "XAU" | "XAG";
   z_score: number;
   reason: string;
+  /** The subscriber's metal selection, so the alert matches what they get. */
+  metals: MetalName[];
 }
 
 export async function recentPrices(
@@ -79,9 +82,9 @@ export async function findAlertTargets(
     if (Math.abs(z) < configThreshold(env)) continue;
 
     const metalName = symbol === "XAU" ? "gold" : "silver";
-    const subscribers = await all<{ chat_id: number; alert_z: number | null }>(
+    const subscribers = await all<{ chat_id: number; alert_z: number | null; metals: string }>(
       env.DB,
-      `SELECT s.chat_id, s.alert_z
+      `SELECT s.chat_id, s.alert_z, s.metals
          FROM subscriptions s
          JOIN chats c ON c.chat_id = s.chat_id
         WHERE s.enabled = 1
@@ -99,6 +102,7 @@ export async function findAlertTargets(
         symbol,
         z_score: z,
         reason: `Price move detected: ${metalName} shifted ${Math.abs(z).toFixed(1)} standard deviations`,
+        metals: normalizeMetals(JSON.parse(sub.metals || "[]")),
       });
     }
   }

@@ -9,7 +9,7 @@ export type { MetalName } from "../metals.js";
 
 export interface Subscription {
   chat_id: number;
-  metals: string[];
+  metals: MetalName[];
   cadence: string;
   alert_z: number | null;
   enabled: number;
