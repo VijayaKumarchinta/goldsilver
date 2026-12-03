@@ -69,6 +69,16 @@ function time12(hour: number, minute: number): string {
   return `${pad(hour12)}:${pad(minute)} ${suffix}`;
 }
 
+/** "03 Dec 2026" - the Telegram date line. */
+export function formatIstDate(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso;
+  const p = istParts(at);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(p.day)} ${MONTHS[p.month - 1]} ${p.year}`;
+}
+
 /** "03 Dec, 05:30 AM IST" - the Telegram header timestamp. */
 export function formatIstCompact(iso: string | null | undefined): string {
   if (!iso) return "";

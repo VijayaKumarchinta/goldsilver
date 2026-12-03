@@ -3,20 +3,39 @@ import { formatAlertMessage, formatPriceMessage } from "../src/format/message.js
 import { messageSafe } from "../src/market/snapshot.js";
 import { closedSnapshot, snapshot } from "./fixtures.js";
 
-describe("formatPriceMessage (open market)", () => {
-  it("renders the compact international-spot message", () => {
-    const text = formatPriceMessage(snapshot, "periodic_update");
-    const lines = text.split("\n");
+const OPEN_MESSAGE = `GOLD & SILVER MARKET UPDATE
+Date: 02 Dec 2026
+Time: 10:40 AM IST
 
-    expect(lines[0]).toBe("Gold & Silver | 02 Dec, 10:40 AM IST");
-    expect(lines[1]).toBe("Gold: $3,644.86/oz | ₹10,851.33/g | ₹1,08,513.28/10g");
-    expect(lines[2]).toBe("Silver: $43.23/oz | ₹128.70/g | ₹1,287.03/10g");
-    expect(lines[3]).toBe("USD/INR: 92.6000");
-    expect(lines[4]).toBe("Spot: OPEN | Feed: LIVE");
-    expect(lines[5]).toBe("Next update: 10:50 AM IST");
-    expect(lines[6]).toBe(
-      "Source: gold-api.com. INR = converted international spot; excludes duty, GST and premiums.",
-    );
+INTERNATIONAL GOLD
+USD/oz: $3,644.86
+INR/gram: ₹10,851.33
+INR/10g: ₹1,08,513.28
+
+INTERNATIONAL SILVER
+USD/oz: $43.23
+INR/gram: ₹128.70
+INR/10g: ₹1,287.03
+
+CURRENCY
+USD/INR: 92.6000
+
+MARKET STATUS
+International Spot: OPEN
+Gold Feed: LIVE
+Silver Feed: LIVE
+
+Last updated: 10:40 AM IST
+
+Note:
+INR values represent converted
+international spot equivalents.
+Indian duties, GST and local premiums
+are excluded.`;
+
+describe("formatPriceMessage (open market)", () => {
+  it("renders the requested block layout exactly", () => {
+    expect(formatPriceMessage(snapshot, "periodic_update")).toBe(OPEN_MESSAGE);
   });
 
   it("sends literal text with no markup or escape characters", () => {
@@ -28,26 +47,31 @@ describe("formatPriceMessage (open market)", () => {
 
   it("shows only the metals the subscriber selected", () => {
     const gold = formatPriceMessage(snapshot, "periodic_update", { metals: ["gold"] });
-    expect(gold.startsWith("Gold | ")).toBe(true);
-    expect(gold).toContain("Gold: $3,644.86/oz");
-    expect(gold).not.toContain("Silver:");
+    expect(gold.startsWith("GOLD MARKET UPDATE\n")).toBe(true);
+    expect(gold).toContain("INTERNATIONAL GOLD");
+    expect(gold).toContain("Gold Feed: LIVE");
+    expect(gold).not.toContain("SILVER");
+    expect(gold).not.toContain("Silver Feed");
 
     const silver = formatPriceMessage(snapshot, "periodic_update", { metals: ["silver"] });
-    expect(silver.startsWith("Silver | ")).toBe(true);
-    expect(silver).not.toContain("Gold:");
+    expect(silver.startsWith("SILVER MARKET UPDATE\n")).toBe(true);
+    expect(silver).toContain("INTERNATIONAL SILVER");
+    expect(silver).toContain("Silver Feed: LIVE");
+    expect(silver).not.toContain("INTERNATIONAL GOLD");
+    expect(silver).not.toContain("Gold Feed");
   });
 
   it("defaults an empty selection to both metals", () => {
     const text = formatPriceMessage(snapshot, "periodic_update", { metals: [] });
-    expect(text).toContain("Gold:");
-    expect(text).toContain("Silver:");
+    expect(text).toContain("INTERNATIONAL GOLD");
+    expect(text).toContain("INTERNATIONAL SILVER");
   });
 });
 
 describe("formatPriceMessage (closed market)", () => {
-  it("shows the reason, last price and next open instead of a next update", () => {
+  it("shows the reason and the next open", () => {
     const text = formatPriceMessage(closedSnapshot, "market_closed");
-    expect(text).toContain("Spot: CLOSED (weekend) | Last price: 10:40 AM IST");
+    expect(text).toContain("International Spot: CLOSED (weekend)");
     expect(text).toContain("Next open: Mon 07 Dec, 04:30 AM IST");
     expect(text).not.toContain("Next update");
   });
@@ -58,7 +82,7 @@ describe("formatPriceMessage (closed market)", () => {
       market: { ...closedSnapshot.market, status: "BREAK" as const, closed_reason: "BREAK" as const },
     };
     const text = formatPriceMessage(breaking, "market_closed");
-    expect(text).toContain("Spot: BREAK (break)");
+    expect(text).toContain("International Spot: BREAK (break)");
     expect(text).toContain("Next open:");
   });
 
@@ -67,23 +91,24 @@ describe("formatPriceMessage (closed market)", () => {
       ...closedSnapshot,
       market: { ...closedSnapshot.market, closed_reason: null },
     };
-    expect(formatPriceMessage(plain, "market_closed")).toContain("Spot: CLOSED |");
+    expect(formatPriceMessage(plain, "market_closed")).toContain("International Spot: CLOSED\n");
   });
 });
 
 describe("formatAlertMessage", () => {
   it("carries the reason and the current figures as plain text", () => {
     const text = formatAlertMessage("gold shifted 2.6 standard deviations", snapshot);
-    expect(text.startsWith("Gold & Silver Alert | ")).toBe(true);
+    expect(text.startsWith("GOLD & SILVER MARKET UPDATE\n")).toBe(true);
     expect(text).toContain("standard deviations");
-    expect(text).toContain("Gold: $3,644.86/oz");
-    expect(text).toContain("Silver: $43.23/oz");
+    expect(text).toContain("USD/oz: $3,644.86");
+    expect(text).toContain("USD/oz: $43.23");
   });
 
   it("limits the figures to the metal that triggered the alert", () => {
     const text = formatAlertMessage("gold moved", snapshot, { symbol: "XAU" });
-    expect(text).toContain("Gold: $3,644.86/oz");
-    expect(text).not.toContain("Silver:");
+    expect(text.startsWith("GOLD MARKET UPDATE\n")).toBe(true);
+    expect(text).toContain("USD/oz: $3,644.86");
+    expect(text).not.toContain("INTERNATIONAL SILVER");
   });
 });
 

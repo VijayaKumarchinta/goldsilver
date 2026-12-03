@@ -18,7 +18,7 @@ describe("generateText", () => {
 
     expect(result.outcome).toBe("ai_fallback");
     expect(result.reason).toBe("ai_message_disabled");
-    expect(result.text).toContain("Gold: $3,644.86/oz");
+    expect(result.text).toContain("USD/oz: $3,644.86");
   });
 
   it("falls back when the provider is not supported", async () => {
@@ -32,7 +32,7 @@ describe("generateText", () => {
 
     expect(result.outcome).toBe("ai_fallback");
     expect(result.reason).toContain("provider_not_supported");
-    expect(result.text).toContain("Gold: $3,644.86/oz");
+    expect(result.text).toContain("USD/oz: $3,644.86");
   });
 
   it("falls back when the model is missing", async () => {
@@ -65,7 +65,7 @@ describe("generateText", () => {
     const result = await generateText(env, snapshot, "periodic_update", "periodic:test");
     expect(result.outcome).toBe("ai_fallback");
     expect(result.reason).toMatch(/unmatched numbers/);
-    expect(result.text).toContain("Gold: $3,644.86/oz");
+    expect(result.text).toContain("USD/oz: $3,644.86");
     expect(result.text).not.toContain("20,000");
   });
 });

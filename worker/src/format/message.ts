@@ -7,11 +7,12 @@
 
 import type { Snapshot } from "../market/snapshot.js";
 import { normalizeMetals, type MetalName } from "../metals.js";
-import { formatIst, formatIstCompact, formatIstTime, formatIstWeekday } from "../time.js";
-
-function metalNames(metals: MetalName[]): string {
-  return metals.length === 2 ? "Gold & Silver" : metals[0] === "gold" ? "Gold" : "Silver";
-}
+import {
+  formatIst,
+  formatIstDate,
+  formatIstTime,
+  formatIstWeekday,
+} from "../time.js";
 
 function usd(value: number): string {
   return value.toLocaleString("en-US", {
@@ -27,21 +28,37 @@ function inr(value: number): string {
   });
 }
 
-function line(metal: "Gold" | "Silver", usdPerOz: number, perGram: number, per10g: number): string {
-  return `${metal}: $${usd(usdPerOz)}/oz | ₹${inr(perGram)}/g | ₹${inr(per10g)}/10g`;
+function title(metals: MetalName[]): string {
+  if (metals.length === 2) return "GOLD & SILVER MARKET UPDATE";
+  return metals[0] === "gold" ? "GOLD MARKET UPDATE" : "SILVER MARKET UPDATE";
 }
 
-const DISCLAIMER =
-  "Source: gold-api.com. INR = converted international spot; excludes duty, GST and premiums.";
+const NOTE = [
+  "Note:",
+  "INR values represent converted",
+  "international spot equivalents.",
+  "Indian duties, GST and local premiums",
+  "are excluded.",
+];
 
 export interface FormatOptions {
   /** Subscriber's metals. Missing or empty means both. */
   metals?: unknown;
 }
 
-function closedLabel(snapshot: Snapshot): string {
-  const reason = snapshot.market.closed_reason?.toLowerCase();
-  return reason ? `${snapshot.market.status} (${reason})` : snapshot.market.status;
+function metalSection(
+  name: "GOLD" | "SILVER",
+  usdPerOz: number,
+  perGram: number,
+  per10g: number,
+): string[] {
+  return [
+    `INTERNATIONAL ${name}`,
+    `USD/oz: $${usd(usdPerOz)}`,
+    `INR/gram: ₹${inr(perGram)}`,
+    `INR/10g: ₹${inr(per10g)}`,
+    "",
+  ];
 }
 
 export function formatPriceMessage(
@@ -55,30 +72,43 @@ export function formatPriceMessage(
 
   const metals = normalizeMetals(options.metals);
   const open = snapshot.market.status === "OPEN";
+  const reason = snapshot.market.closed_reason?.toLowerCase();
+  const spot = reason ? `${snapshot.market.status} (${reason})` : snapshot.market.status;
 
-  const lines = [`${metalNames(metals)} | ${formatIstCompact(snapshot.captured_at)}`];
+  // One "Last updated" for the message: the newest source observation among the
+  // metals this subscriber receives.
+  const observed = (metals.includes("gold") ? [gold.updated_at] : [])
+    .concat(metals.includes("silver") ? [silver.updated_at] : [])
+    .map((value) => Date.parse(value))
+    .filter((value) => Number.isFinite(value));
+  const lastUpdated = observed.length ? new Date(Math.max(...observed)).toISOString() : snapshot.captured_at;
+
+  const lines: string[] = [
+    title(metals),
+    `Date: ${formatIstDate(snapshot.captured_at)}`,
+    `Time: ${formatIstTime(snapshot.captured_at)}`,
+    "",
+  ];
+
   if (metals.includes("gold")) {
-    lines.push(line("Gold", gold.usd_per_oz, gold.inr_per_gram, gold.inr_per_10g));
+    lines.push(...metalSection("GOLD", gold.usd_per_oz, gold.inr_per_gram, gold.inr_per_10g));
   }
   if (metals.includes("silver")) {
-    lines.push(line("Silver", silver.usd_per_oz, silver.inr_per_gram, silver.inr_per_10g));
-  }
-  lines.push(`USD/INR: ${snapshot.fx.USD_INR.toFixed(4)}`);
-
-  if (open) {
-    lines.push(`Spot: OPEN | Feed: ${snapshot.feed_status}`);
-    lines.push(`Next update: ${formatIstTime(snapshot.market.next_update_at)}`);
-  } else {
-    // While closed there is no next update to advertise; the next open is.
-    lines.push(
-      `Spot: ${closedLabel(snapshot)} | Last price: ${formatIstTime(gold.updated_at)}`,
-    );
-    if (snapshot.market.next_open_at) {
-      lines.push(`Next open: ${formatIstWeekday(snapshot.market.next_open_at)}`);
-    }
+    lines.push(...metalSection("SILVER", silver.usd_per_oz, silver.inr_per_gram, silver.inr_per_10g));
   }
 
-  lines.push(DISCLAIMER);
+  lines.push("CURRENCY", `USD/INR: ${snapshot.fx.USD_INR.toFixed(4)}`, "");
+
+  lines.push("MARKET STATUS", `International Spot: ${spot}`);
+  if (metals.includes("gold")) lines.push(`Gold Feed: ${gold.feed_status}`);
+  if (metals.includes("silver")) lines.push(`Silver Feed: ${silver.feed_status}`);
+  if (!open && snapshot.market.next_open_at) {
+    lines.push(`Next open: ${formatIstWeekday(snapshot.market.next_open_at)}`);
+  }
+  lines.push("");
+
+  lines.push(`Last updated: ${formatIstTime(lastUpdated)}`, "");
+  lines.push(NOTE.join("\n"));
   return lines.join("\n");
 }
 
@@ -91,32 +121,16 @@ export function formatAlertMessage(
   const metals = normalizeMetals(
     options.symbol === "XAU" ? ["gold"] : options.symbol === "XAG" ? ["silver"] : [],
   );
-  const lines = [
-    `${metalNames(metals)} Alert | ${formatIstCompact(snapshot.captured_at)}`,
-    reason,
-    "",
-  ];
+  const lines = [`${title(metals)}`, `Date: ${formatIstDate(snapshot.captured_at)}`, "", reason, ""];
   if (metals.includes("gold") && snapshot.metals.XAU) {
-    lines.push(
-      line(
-        "Gold",
-        snapshot.metals.XAU.usd_per_oz,
-        snapshot.metals.XAU.inr_per_gram,
-        snapshot.metals.XAU.inr_per_10g,
-      ),
-    );
+    const gold = snapshot.metals.XAU;
+    lines.push(...metalSection("GOLD", gold.usd_per_oz, gold.inr_per_gram, gold.inr_per_10g));
   }
   if (metals.includes("silver") && snapshot.metals.XAG) {
-    lines.push(
-      line(
-        "Silver",
-        snapshot.metals.XAG.usd_per_oz,
-        snapshot.metals.XAG.inr_per_gram,
-        snapshot.metals.XAG.inr_per_10g,
-      ),
-    );
+    const silver = snapshot.metals.XAG;
+    lines.push(...metalSection("SILVER", silver.usd_per_oz, silver.inr_per_gram, silver.inr_per_10g));
   }
   lines.push(`Reading time: ${formatIst(snapshot.metals.XAU?.updated_at ?? snapshot.captured_at)}`);
-  lines.push(DISCLAIMER);
+  lines.push("", NOTE.join("\n"));
   return lines.join("\n");
 }
