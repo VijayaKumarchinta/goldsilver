@@ -9,6 +9,8 @@ import { money } from './utils/format.js'
 
 const { prices, chart, logsData, purity, marketOpen, loading, error, refreshChart } = useApi()
 const chartRange = ref('1D')
+// One shared view for both spot cards, so they can never disagree.
+const priceView = ref('inr')
 
 function parseDate(value) {
   if (!value) return null
@@ -182,6 +184,18 @@ const nextSendText = computed(() => {
   return date.getTime() <= Date.now() + 60000 ? 'Due now' : formatDateTime(value)
 })
 
+function displayPrice(quote) {
+  if (!quote) return null
+  if (priceView.value === 'usd') {
+    return quote.usd_oz === null || quote.usd_oz === undefined ? null : `$${usd(quote.usd_oz)}`
+  }
+  return quote.inr_10g === null || quote.inr_10g === undefined ? null : money(quote.inr_10g, 2)
+}
+
+function displayUnit() {
+  return priceView.value === 'inr' ? 'Rs per 10 g' : '$ per oz'
+}
+
 function usd(value) {
   return Number(value).toLocaleString('en-US', {
     minimumFractionDigits: 2,
@@ -312,19 +326,20 @@ function onRangeChange(range) {
           <div class="quote-heading">
             <div>
               <span class="quote-symbol">SPOT</span>
-              <h2>Gold * Rs per 10 g</h2>
+              <h2>Gold * {{ displayUnit() }}</h2>
             </div>
             <span class="quote-state" :class="{ stale: gold?.feed_status !== 'LIVE' }">
               {{ feedLabel(gold) }}
             </span>
           </div>
           <p class="quote-value">
-            <span v-if="gold">{{ money(gold.inr_10g, 2) }}</span>
+            <span v-if="displayPrice(gold)">{{ displayPrice(gold) }}</span>
             <template v-else><span aria-hidden="true">-</span><span class="sr-only">Gold price unavailable</span></template>
           </p>
           <div class="quote-details">
             <span>{{ gold ? `${money(gold.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
-            <span>{{ gold?.usd_oz ? `$${usd(gold.usd_oz)} / oz` : 'USD - / oz' }}</span>
+            <span v-if="priceView === 'inr'">{{ gold?.usd_oz ? `$${usd(gold.usd_oz)} / oz` : 'USD - / oz' }}</span>
+            <span v-else>{{ gold ? `${money(gold.inr_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
           </div>
           <div class="quote-source">
             <span>{{ gold?.source || 'gold-api.com' }}</span>
@@ -334,25 +349,30 @@ function onRangeChange(range) {
             <span>Change today</span>
             <strong>{{ changeLabel(gold) }}</strong>
           </div>
+          <div class="quote-view" role="group" aria-label="Gold price display">
+            <button type="button" :aria-pressed="priceView === 'inr'" @click="priceView = 'inr'">INR</button>
+            <button type="button" :aria-pressed="priceView === 'usd'" @click="priceView = 'usd'">International</button>
+          </div>
         </article>
 
         <article class="quote-card silver-quote">
           <div class="quote-heading">
             <div>
               <span class="quote-symbol">SPOT</span>
-              <h2>Silver * Rs per 10 g</h2>
+              <h2>Silver * {{ displayUnit() }}</h2>
             </div>
             <span class="quote-state" :class="{ stale: silver?.feed_status !== 'LIVE' }">
               {{ feedLabel(silver) }}
             </span>
           </div>
           <p class="quote-value">
-            <span v-if="silver">{{ money(silver.inr_10g, 2) }}</span>
+            <span v-if="displayPrice(silver)">{{ displayPrice(silver) }}</span>
             <template v-else><span aria-hidden="true">-</span><span class="sr-only">Silver price unavailable</span></template>
           </p>
           <div class="quote-details">
             <span>{{ silver ? `${money(silver.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
-            <span>{{ silver?.usd_oz ? `$${usd(silver.usd_oz)} / oz` : 'USD - / oz' }}</span>
+            <span v-if="priceView === 'inr'">{{ silver?.usd_oz ? `$${usd(silver.usd_oz)} / oz` : 'USD - / oz' }}</span>
+            <span v-else>{{ silver ? `${money(silver.inr_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
           </div>
           <div class="quote-source">
             <span>{{ silver?.source || 'gold-api.com' }}</span>
@@ -361,6 +381,10 @@ function onRangeChange(range) {
           <div class="quote-change" :class="changeClass(silver)">
             <span>Change today</span>
             <strong>{{ changeLabel(silver) }}</strong>
+          </div>
+          <div class="quote-view" role="group" aria-label="Silver price display">
+            <button type="button" :aria-pressed="priceView === 'inr'" @click="priceView = 'inr'">INR</button>
+            <button type="button" :aria-pressed="priceView === 'usd'" @click="priceView = 'usd'">International</button>
           </div>
         </article>
       </section>
@@ -651,6 +675,31 @@ function onRangeChange(range) {
 .change-up strong { color: var(--up); }
 .change-down strong { color: var(--down); }
 .change-neutral strong { color: var(--ink-2); }
+
+.quote-view {
+  display: flex;
+  align-self: flex-start;
+  gap: 2px;
+  margin-top: 10px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+}
+.quote-view button {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mute);
+  font-size: 10.5px;
+  font-weight: 750;
+}
+.quote-view button[aria-pressed="true"] {
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .1);
+}
 
 .analysis-grid {
   display: grid;
