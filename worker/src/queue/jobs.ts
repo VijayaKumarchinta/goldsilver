@@ -193,10 +193,17 @@ export function retryDelay(attempts: number, retryAfter?: number): number {
   return BACKOFF_SECONDS[index];
 }
 
-export async function pendingCount(env: Env): Promise<number> {
+/**
+ * Jobs that are waiting to be sent. This deliberately excludes jobs whose
+ * next_attempt_at is in the future: they are still in the queue, but the
+ * dashboard reports how much is actionable right now so "4 pending" does not
+ * mean the system is stuck when the backlog is already retried on schedule.
+ */
+export async function pendingCount(env: Env, now: Date = new Date()): Promise<number> {
   const row = await first<{ count: number }>(
     env.DB,
-    "SELECT COUNT(*) AS count FROM jobs WHERE status IN ('pending', 'retry')",
+    "SELECT COUNT(*) AS count FROM jobs WHERE status IN ('pending', 'retry') AND next_attempt_at <= ?",
+    now.toISOString(),
   );
   return row?.count ?? 0;
 }

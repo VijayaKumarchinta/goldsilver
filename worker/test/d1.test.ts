@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { claimSlot } from "../src/automation/tick.js";
 import { handleUpdate } from "../src/bot/router.js";
 import { loadSnapshot, saveSnapshot } from "../src/market/store.js";
-import { claimJobs, enqueue, enqueueForCadence, lastJobSummary, reclaimStale } from "../src/queue/jobs.js";
+import { claimJobs, enqueue, enqueueForCadence, lastJobSummary, pendingCount, reclaimStale } from "../src/queue/jobs.js";
 import type { Env } from "../src/env.js";
 import { snapshot } from "./fixtures.js";
 
@@ -123,6 +123,39 @@ describe("claim", () => {
     const reclaimed = await claimJobs(workerEnv, 10, later);
     expect(reclaimed).toHaveLength(1);
     expect(reclaimed[0].attempts).toBe(2);
+  });
+});
+
+describe("pending count", () => {
+  it("counts jobs that are due now", async () => {
+    await addChat(1);
+    const id = await saveSnapshot(workerEnv, snapshot, "periodic_update");
+    await enqueue(workerEnv, { chatId: 1, snapshotId: id, kind: "periodic", slotKey: "s1" });
+
+    const now = new Date();
+    expect(await pendingCount(workerEnv, now)).toBe(1);
+
+    // A job claimed into 'sending' is no longer pending.
+    await claimJobs(workerEnv, 10, now);
+    expect(await pendingCount(workerEnv, now)).toBe(0);
+  });
+
+  it("does not count a backlog whose next attempt is still in the future", async () => {
+    await addChat(1);
+    const id = await saveSnapshot(workerEnv, snapshot, "periodic_update");
+    await enqueue(workerEnv, { chatId: 1, snapshotId: id, kind: "periodic", slotKey: "s1" });
+
+    // A failed send was rescheduled 5 minutes out, so the dashboard should not
+    // call the queue stuck just because a job is still in flight to be retried.
+    const now = new Date();
+    await db
+      .prepare("UPDATE jobs SET status = 'retry', next_attempt_at = ? WHERE id = (SELECT MAX(id) FROM jobs)")
+      .bind(new Date(now.getTime() + 5 * 60_000).toISOString())
+      .run();
+
+    expect(await pendingCount(workerEnv, now)).toBe(0);
+    // Once the retry is due it counts again.
+    expect(await pendingCount(workerEnv, new Date(now.getTime() + 6 * 60_000))).toBe(1);
   });
 });
 

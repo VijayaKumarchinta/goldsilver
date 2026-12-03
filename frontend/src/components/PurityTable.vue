@@ -28,7 +28,7 @@ const rows = computed(() => props.purity)
           <tr v-for="row in rows" :key="row.label">
             <th scope="row">{{ row.label }}</th>
             <td>{{ money(parseFloat(row.per_gram), 2) }}</td>
-            <td>{{ money(parseFloat(row.per_lot), 0) }} {{ row.unit }}</td>
+            <td>{{ money(parseFloat(row.per_lot), 2) }} {{ row.unit }}</td>
           </tr>
         </tbody>
       </table>
