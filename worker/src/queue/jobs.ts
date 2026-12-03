@@ -7,6 +7,7 @@
 
 import { all, first, run, batch } from "../db.js";
 import type { Env } from "../env.js";
+import { normalizeMetals } from "../metals.js";
 import type { SendOutcome } from "../telegram/api.js";
 
 export const MAX_ATTEMPTS = 3;
@@ -56,6 +57,14 @@ export async function enqueue(
 }
 
 /** Enqueue for every active subscriber of a cadence. One batch, one query. */
+function parseMetals(value: string): unknown {
+  try {
+    return normalizeMetals(JSON.parse(value));
+  } catch {
+    return normalizeMetals([]);
+  }
+}
+
 export async function enqueueForCadence(
   env: Env,
   cadence: string,
@@ -64,9 +73,9 @@ export async function enqueueForCadence(
   slotKey: string,
   now: Date = new Date(),
 ): Promise<number> {
-  const subscribers = await all<{ chat_id: number }>(
+  const subscribers = await all<{ chat_id: number; metals: string }>(
     env.DB,
-    `SELECT s.chat_id
+    `SELECT s.chat_id, s.metals
        FROM subscriptions s
        JOIN chats c ON c.chat_id = s.chat_id
       WHERE s.enabled = 1 AND s.cadence = ? AND c.status = 'active'
@@ -78,9 +87,18 @@ export async function enqueueForCadence(
   const statements = subscribers.map((sub) => ({
     sql: `INSERT INTO jobs
            (chat_id, snapshot_id, kind, slot_key, payload, status, next_attempt_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, '{}', 'pending', ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)
          ON CONFLICT (chat_id, kind, slot_key) DO NOTHING`,
-    params: [sub.chat_id, snapshotId, kind, slotKey, now.toISOString(), now.toISOString(), now.toISOString()],
+    params: [
+      sub.chat_id,
+      snapshotId,
+      kind,
+      slotKey,
+      JSON.stringify({ metals: parseMetals(sub.metals) }),
+      now.toISOString(),
+      now.toISOString(),
+      now.toISOString(),
+    ],
   }));
 
   const { results } = await batch(env.DB, statements);
@@ -181,6 +199,45 @@ export async function pendingCount(env: Env): Promise<number> {
     "SELECT COUNT(*) AS count FROM jobs WHERE status IN ('pending', 'retry')",
   );
   return row?.count ?? 0;
+}
+
+/** Per-gram INR values from the newest delivered snapshot, or null. */
+export async function lastDeliveredPrices(
+  env: Env,
+): Promise<{ gold: number; silver: number } | null> {
+  const last = await first<{ snapshot_id: number }>(
+    env.DB,
+    `SELECT snapshot_id FROM jobs
+      WHERE status = 'sent' AND kind IN ('periodic', 'alert')
+      ORDER BY sent_at DESC LIMIT 1`,
+  );
+  if (!last) return null;
+  const rows = await all<{ symbol: "XAU" | "XAG"; inr_per_gram: number }>(
+    env.DB,
+    "SELECT symbol, inr_per_gram FROM metal_prices WHERE snapshot_id = ?",
+    last.snapshot_id,
+  );
+  const gold = rows.find((row) => row.symbol === "XAU")?.inr_per_gram;
+  const silver = rows.find((row) => row.symbol === "XAG")?.inr_per_gram;
+  if (typeof gold !== "number" || typeof silver !== "number") return null;
+  return { gold, silver };
+}
+
+/** Status of the newest delivery job, so the dashboard can show a failure. */
+export async function lastJobSummary(env: Env) {
+  return first<{
+    status: string;
+    attempts: number;
+    last_error: string | null;
+    updated_at: string;
+  }>(
+    env.DB,
+    `SELECT status, attempts, last_error, updated_at
+       FROM jobs
+      WHERE kind IN ('periodic', 'alert')
+      ORDER BY id DESC
+      LIMIT 1`,
+  );
 }
 
 export async function lastSentAt(env: Env): Promise<string | null> {

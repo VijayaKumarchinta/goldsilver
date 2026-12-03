@@ -53,8 +53,11 @@ const silver = computed(() => liveData.value?.XAG ?? null)
 const feedStale = computed(() => Boolean(prices.value?.feed?.stale))
 // 'Live' means a real quote AND the global spot market is currently open.
 // Outside market hours a cached or saved quote must not be shown as live.
+// 'Live' requires a LIVE backend feed state AND an open market. A stale or
+// unavailable reading is never presented as live.
 const feedLive = computed(() => Boolean(
-  gold.value?.live && silver.value?.live && !feedStale.value && prices.value?.market_open
+  prices.value?.feed?.status === 'LIVE' && prices.value?.market_open
+  && gold.value?.feed_status === 'LIVE' && silver.value?.feed_status === 'LIVE'
 ))
 
 const feedStatus = computed(() => {
@@ -97,12 +100,48 @@ watch(
   { immediate: true },
 )
 
+const spot = computed(() => prices.value?.market || null)
+
 const marketStatusText = computed(() => {
   if (!prices.value) return loading.value ? 'Checking market hours' : 'Market hours unavailable'
+  const status = spot.value?.international_spot_status
+  if (status === 'OPEN') return 'Market open'
+  if (status === 'BREAK') return 'Market break'
+  if (status === 'CLOSED') return 'Market closed'
   return marketOpen.value ? 'Market open' : 'Market closed'
 })
 
-const providerName = computed(() => liveData.value?.XAU?.source || 'Gold and silver feed')
+const spotLabel = computed(() => {
+  const status = spot.value?.international_spot_status
+  if (!status) return marketOpen.value ? 'OPEN' : 'CLOSED'
+  return status
+})
+
+const spotReason = computed(() => {
+  const reason = spot.value?.closed_reason
+  return reason ? reason.toLowerCase() : ''
+})
+
+// Labels arrive pre-formatted from the backend, so no time arithmetic here.
+const nextLabel = computed(() => {
+  if (!spot.value) return 'Checking schedule'
+  if (spot.value.international_spot_status === 'OPEN') {
+    return spot.value.next_update_ist ? `Next update ${spot.value.next_update_ist}` : 'Next update soon'
+  }
+  return spot.value.next_open_ist ? `Next open ${spot.value.next_open_ist}` : 'Next open pending'
+})
+
+const fxProvider = computed(() => prices.value?.fx?.provider || 'gold-api.com')
+const fxFreshness = computed(() => prices.value?.fx?.freshness || (feedStale.value ? 'STALE' : 'LIVE'))
+
+const providerName = computed(() => liveData.value?.XAU?.source || 'gold-api.com')
+
+function feedLabel(quote) {
+  if (!quote) return 'Unavailable'
+  if (quote.feed_status === 'LIVE') return 'Live'
+  if (quote.feed_status === 'STALE') return 'Stale'
+  return 'Unavailable'
+}
 
 const usdInr = computed(() => {
   const rate = Number(prices.value?.fx?.USD_INR)
@@ -111,11 +150,28 @@ const usdInr = computed(() => {
 
 const telegramStatus = computed(() => {
   const status = logsData.value?.last_periodic_status
-  if (status === 'failed') return 'Last attempt failed'
   if (status === 'sending') return 'Sending now'
-  if (status === 'pending') return 'Retrying delivery'
-  if (logsData.value?.last_periodic_sent_at) return 'Delivered'
+  if (status === 'pending' || status === 'retry') return 'Retrying delivery'
+  if (status === 'failed' || status === 'dead') return 'Last attempt failed'
+  // No new job can be queued while the feed is down, so a quiet queue during
+  // an outage means paused, not delivered.
+  if (feedStale.value) return 'Paused while the feed is unavailable'
+  if (status === 'sent' || logsData.value?.last_periodic_sent_at) return 'Delivered'
   return 'No update sent yet'
+})
+
+// The dot follows the same state as the label: a stale feed pauses delivery
+// even though the last recorded job says "sent".
+const deliveryIndicator = computed(() => {
+  const status = logsData.value?.last_periodic_status || 'unknown'
+  if (feedStale.value && (status === 'sent' || status === 'unknown')) return 'paused'
+  return status
+})
+
+const deliveryError = computed(() => {
+  const status = logsData.value?.last_periodic_status
+  if (status !== 'failed' && status !== 'dead') return ''
+  return logsData.value?.last_periodic_error || ''
 })
 
 const nextSendText = computed(() => {
@@ -125,6 +181,13 @@ const nextSendText = computed(() => {
   if (!date) return 'Checking schedule'
   return date.getTime() <= Date.now() + 60000 ? 'Due now' : formatDateTime(value)
 })
+
+function usd(value) {
+  return Number(value).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })
+}
 
 function changePercent(quote) {
   const open = Number(quote?.open)
@@ -147,14 +210,22 @@ function changeLabel(quote) {
 }
 
 const deliveryAnnouncement = computed(() => {
-  const statusMap = { failed: 'failed', sending: 'sending', pending: 'pending', sent: 'sent' }
+  const statusMap = {
+    failed: 'failed',
+    dead: 'failed',
+    sending: 'sending',
+    pending: 'retrying',
+    retry: 'retrying',
+    sent: 'delivered',
+  }
   const status = logsData.value?.last_periodic_status
   if (!status) return ''
-  const label = statusMap[status] || status
-  const countMap = { pending: 'pending', sending: 'sending', failed: 'failed' }
+  const countMap = { pending: 'pending', retry: 'pending', sending: 'sending', failed: 'failed', dead: 'failed' }
   const pendingCount = (logsData.value?.logs || []).filter((log) => countMap[log.status]).length
-  if (pendingCount) return `Delivery has ${pendingCount} ${pendingCount === 1 ? 'job' : 'jobs'} ${pendingCount === 1 ? 'pending' : 'pending'}`
-  return `Delivery status: ${label}`
+  if (pendingCount) {
+    return `Delivery has ${pendingCount} ${pendingCount === 1 ? 'job' : 'jobs'} pending`
+  }
+  return `Delivery status: ${statusMap[status] || status}`
 })
 
 const dataAnnouncement = computed(() => {
@@ -222,6 +293,13 @@ function onRangeChange(range) {
         <div class="strip-item">
           <span>USD / INR</span>
           <strong>{{ usdInr }}</strong>
+          <small>{{ fxProvider }} · {{ fxFreshness }}</small>
+          <small>Updated {{ formatDateTime(prices?.fx?.observed_at) }}</small>
+        </div>
+        <div class="strip-item">
+          <span>International spot</span>
+          <strong class="spot-status">{{ spotLabel }}<template v-if="spotReason"> ({{ spotReason }})</template></strong>
+          <small>{{ nextLabel }}</small>
         </div>
         <div class="strip-item">
           <span>Last saved reading</span>
@@ -236,17 +314,21 @@ function onRangeChange(range) {
               <span class="quote-symbol">SPOT</span>
               <h2>Gold * Rs per 10 g</h2>
             </div>
-            <span class="quote-state" :class="{ stale: !gold?.live || feedStale }">
-              {{ gold?.live && !feedStale ? 'Live' : 'Saved' }}
+            <span class="quote-state" :class="{ stale: gold?.feed_status !== 'LIVE' }">
+              {{ feedLabel(gold) }}
             </span>
           </div>
           <p class="quote-value">
-            <span v-if="gold">{{ money(gold.close, 0) }}</span>
+            <span v-if="gold">{{ money(gold.inr_10g, 2) }}</span>
             <template v-else><span aria-hidden="true">-</span><span class="sr-only">Gold price unavailable</span></template>
           </p>
           <div class="quote-details">
             <span>{{ gold ? `${money(gold.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
-            <span>{{ gold?.usd_per_oz ? `Implied USD/oz $${Number(gold.usd_per_oz).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'Implied USD/oz -' }}</span>
+            <span>{{ gold?.usd_oz ? `$${usd(gold.usd_oz)} / oz` : 'USD - / oz' }}</span>
+          </div>
+          <div class="quote-source">
+            <span>{{ gold?.source || 'gold-api.com' }}</span>
+            <span>Updated {{ formatDateTime(gold?.observed_at || gold?.updated_at) }}</span>
           </div>
           <div class="quote-change" :class="changeClass(gold)">
             <span>Change today</span>
@@ -260,17 +342,21 @@ function onRangeChange(range) {
               <span class="quote-symbol">SPOT</span>
               <h2>Silver * Rs per 10 g</h2>
             </div>
-            <span class="quote-state" :class="{ stale: !silver?.live || feedStale }">
-              {{ silver?.live && !feedStale ? 'Live' : 'Saved' }}
+            <span class="quote-state" :class="{ stale: silver?.feed_status !== 'LIVE' }">
+              {{ feedLabel(silver) }}
             </span>
           </div>
           <p class="quote-value">
-            <span v-if="silver">{{ money(silver.close, 0) }}</span>
+            <span v-if="silver">{{ money(silver.inr_10g, 2) }}</span>
             <template v-else><span aria-hidden="true">-</span><span class="sr-only">Silver price unavailable</span></template>
           </p>
           <div class="quote-details">
             <span>{{ silver ? `${money(silver.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
-            <span>{{ silver?.usd_per_oz ? `Implied USD/oz $${Number(silver.usd_per_oz).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'Implied USD/oz -' }}</span>
+            <span>{{ silver?.usd_oz ? `$${usd(silver.usd_oz)} / oz` : 'USD - / oz' }}</span>
+          </div>
+          <div class="quote-source">
+            <span>{{ silver?.source || 'gold-api.com' }}</span>
+            <span>Updated {{ formatDateTime(silver?.observed_at || silver?.updated_at) }}</span>
           </div>
           <div class="quote-change" :class="changeClass(silver)">
             <span>Change today</span>
@@ -341,11 +427,6 @@ function onRangeChange(range) {
         </article>
 
         <PurityTable :purity="purity?.purity || []" />
-        <p class="pricing-note">
-          Spot prices exclude GST, making charges and local premiums.
-          Live prices stream over WebSocket; the chart draws the full history the
-          backend stores, and Telegram posts once every 10 minutes when the feed is live.
-        </p>
         </div>
 
         <aside class="delivery-column" aria-label="Telegram delivery status">
@@ -355,9 +436,10 @@ function onRangeChange(range) {
                 <p class="panel-eyebrow">AUTOMATION</p>
                 <h2>Telegram delivery</h2>
               </div>
-              <span class="delivery-indicator" :class="logsData?.last_periodic_status || 'unknown'"></span>
+              <span class="delivery-indicator" :class="deliveryIndicator"></span>
             </div>
             <p class="delivery-state">{{ telegramStatus }}</p>
+            <p v-if="deliveryError" class="delivery-error">{{ deliveryError }}</p>
             <dl class="delivery-facts">
               <div>
                 <dt>Last sent</dt>
@@ -377,6 +459,25 @@ function onRangeChange(range) {
 
           <NotificationLogs :logs="logsData?.logs || []" :source="logsData?.source" />
         </aside>
+      </section>
+
+      <section class="calc-section" aria-labelledby="calc-title">
+        <h2 id="calc-title">How International Spot Prices Are Calculated</h2>
+        <p>
+          International gold and silver prices are quoted in USD per troy ounce.
+          Bullion Desk converts these values into Indian rupees using the current
+          USD/INR exchange rate.
+        </p>
+        <p class="calc-constant">1 Troy Ounce = 31.1034768 Grams</p>
+        <ul class="calc-formulas">
+          <li>Gold: <code>INR per gram = (XAU/USD × USD/INR) / 31.1034768</code></li>
+          <li>Silver: <code>INR per gram = (XAG/USD × USD/INR) / 31.1034768</code></li>
+          <li>INR per 10 grams: <code>INR per gram × 10</code></li>
+        </ul>
+        <p class="calc-disclaimer">
+          These are converted international spot equivalents. They exclude Indian
+          import duties, GST, making charges and local market premiums.
+        </p>
       </section>
     </main>
   </div>
@@ -496,6 +597,7 @@ function onRangeChange(range) {
 
 .strip-item + .strip-item { border-left: 1px solid var(--line); }
 .strip-item span { color: var(--mute); font-size: 11px; }
+.strip-item small { color: var(--mute); font-size: 10.5px; overflow-wrap: anywhere; }
 
 .strip-item strong {
   color: var(--ink);
@@ -542,6 +644,7 @@ function onRangeChange(range) {
 }
 
 .quote-details { display: flex; flex-wrap: wrap; gap: 8px 18px; min-height: 18px; color: var(--ink-2); font-size: 12px; }
+.quote-source { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin: 8px 0 4px; color: var(--mute); font-size: 10.5px; }
 .quote-change { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; margin-top: auto; padding-top: 11px; border-top: 1px solid var(--line); font-size: 11px; }
 .quote-change span { color: var(--mute); }
 .quote-change strong { font-size: 11px; text-align: right; }
@@ -587,9 +690,13 @@ function onRangeChange(range) {
 .delivery-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .delivery-indicator.unknown { background: var(--mute); }
 .delivery-indicator.pending,
+.delivery-indicator.paused,
+.delivery-indicator.retry,
 .delivery-indicator.sending { background: var(--gold); }
-.delivery-indicator.failed { background: var(--down); }
+.delivery-indicator.failed,
+.delivery-indicator.dead { background: var(--down); }
 .delivery-state { margin: 14px 0 15px; color: var(--ink); font-size: 13px; font-weight: 700; }
+.delivery-error { margin: -7px 0 12px; color: var(--down); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
 .delivery-facts { margin: 0; }
 .delivery-facts div { display: flex; flex-direction: column; gap: 3px; padding: 10px 0; border-top: 1px solid var(--line); }
 .delivery-facts dt { color: var(--mute); font-size: 11px; }
@@ -597,14 +704,30 @@ function onRangeChange(range) {
 .delivery-note { margin: 10px 0 0; color: var(--mute); font-size: 11px; line-height: 1.55; }
 .delivery-column :deep(.panel) { min-width: 0; }
 
-.pricing-note {
+.calc-section {
   max-width: 96ch;
-  margin: 0;
-  padding: 0 2px;
-  color: var(--mute);
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--ink-2);
   font-size: 12px;
   line-height: 1.7;
 }
+
+.calc-section h2 { margin: 0 0 8px; color: var(--ink); font-size: 14px; font-weight: 750; }
+.calc-section p { margin: 0 0 8px; }
+.calc-constant { color: var(--gold); font-weight: 700; }
+.calc-formulas { margin: 0 0 8px; padding-left: 18px; }
+.calc-formulas li { margin: 2px 0; }
+.calc-formulas code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--chip);
+  color: var(--ink);
+  font-size: 11px;
+}
+.calc-disclaimer { margin: 0; color: var(--mute); font-style: italic; }
 
 @media (max-width: 1000px) {
   .dashboard-main { padding: 24px 20px 40px; }
@@ -618,9 +741,11 @@ function onRangeChange(range) {
   .feed-summary { min-width: 0; }
   .market-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .strip-item:nth-child(3) {
-    grid-column: 1 / -1;
     border-top: 1px solid var(--line);
     border-left: 0;
+  }
+  .strip-item:nth-child(4) {
+    border-top: 1px solid var(--line);
   }
   .quote-grid,
   .analysis-grid { grid-template-columns: minmax(0, 1fr); }

@@ -106,7 +106,7 @@ All prices are INR, shown per gram and per 10 g, with the upstream reading time.
 ### 2.4 Message flow for one slot (10-minute cadence)
 
 1. APScheduler fires at `:00, :10, :20 …` (Asia/Kolkata). The instance holding the leader lock continues; others exit.
-2. The latest valid snapshot is read. If the feed is stale (`FEED_STALE_SECONDS`), the slot sends a clearly labelled stale notice or is skipped, per configuration.
+2. The latest valid snapshot is read. If the feed is stale (`MARKET_DATA_STALE_SECONDS`), the slot sends a clearly labelled stale notice or is skipped, per configuration.
 3. The generator builds one text per distinct `(metals, language)` group.
 4. Fan-out inserts jobs: `INSERT … ON CONFLICT (chat_id, kind, slot_key) DO NOTHING`.
 5. The dispatcher claims batches, waits on the rate limiter, calls `sendMessage`, and marks each job `sent`, `retry` or `failed`.
@@ -317,7 +317,10 @@ The deployed Worker serves `/api/prices/latest`, `/api/prices/history`, `/api/pr
 | `AUTO_SET_WEBHOOK` | No | `1` to register the webhook on startup |
 | `PUBLIC_BASE_URL` | With `AUTO_SET_WEBHOOK` | Public base URL of the deployment |
 | `UPDATE_INTERVAL_MINUTES` | No | Base cadence for `10m`, default `10` |
-| `FEED_STALE_SECONDS` | No | Default `300` |
+| `MARKET_DATA_STALE_SECONDS` | No | A quote is `LIVE` only while this fresh; default `180` |
+| `FX_STALE_SECONDS` | No | USD/INR is unusable after this; default `300` |
+| `MIN_PRICE_CHANGE_PERCENT` | No | Minimum move before a scheduled send; default `0` (any change) |
+| `MARKET_HOLIDAYS` | No | Comma-separated New York dates replacing the built-in holiday list |
 | `MIN_USD_INR` / `MAX_USD_INR` | No | Default `50` / `150`; quotes outside are rejected |
 | `TROY_OUNCE_IN_GRAMS` | No | Default `31.1035` |
 | `MAX_ATTEMPTS` | No | Delivery retries before `failed` |
@@ -404,7 +407,7 @@ Local runs use `localhost/goldbot` and **do not** touch a deployed database unle
 | Bot silent on commands | Webhook not set, wrong secret, or service asleep | Check `getWebhookInfo`; confirm an always-on plan; re-run `setWebhook` |
 | No scheduled messages | Process down, or leader lock held by a dead instance | Check the deployment logs; locks release when the connection drops |
 | Many `retry` jobs | Telegram 429 | Lower `SEND_RATE_PER_SEC`; check cadence mix |
-| Dashboard shows "stale" | gold-api.com down or rate limited | Wait; the app serves the last good quote up to `FEED_STALE_SECONDS`, then the last saved snapshot |
+| Dashboard shows "stale" | gold-api.com down or rate limited | Wait; the app serves the last good quote up to `MARKET_DATA_STALE_SECONDS`, then the last saved snapshot |
 | Duplicate message | Lease reclaim after a crash mid-send | Expected under at-least-once delivery |
 | Message renders badly | MarkdownV2 escaping bug | Add a test case in `message_formatter` tests |
 
@@ -506,7 +509,7 @@ worker/                            # the deployment: Cloudflare Worker + D1
 
 ## 15. Known limitations
 
-- **Single price source.** gold-api.com only. A brief failure (for example HTTP 429) serves the last good quote for up to `FEED_STALE_SECONDS`; after that the service falls back to the last saved snapshot and flags the feed stale. A longer outage stops live updates.
+- **Single price source.** gold-api.com only. A brief failure (for example HTTP 429) serves the last good quote for up to `MARKET_DATA_STALE_SECONDS`; after that the service falls back to the last saved snapshot and flags the feed stale. A longer outage stops live updates.
 - **Not MCX.** Prices are global spot converted to INR. They can differ from MCX futures and from retail jeweller rates.
 - **At-least-once delivery.** Rare duplicates are possible after a crash mid-send.
 - **Single process.** Web, scheduler and dispatcher share one instance. If it is down, everything is down. Splitting into a worker and adding Redis is the scaling path.

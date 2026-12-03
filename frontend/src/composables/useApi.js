@@ -14,15 +14,20 @@ function toNumber(value) {
 // Normalise both into the single quote shape the dashboard renders.
 function normalizeQuote(quote) {
   if (!quote) return null
-  const perGram = toNumber(quote.inr_per_gram)
-  const close = toNumber(quote.close)
+  const perGram = toNumber(quote.inr_per_gram) ?? toNumber(quote.inr_gram)
+  const per10g = toNumber(quote.inr_10g)
     ?? toNumber(quote.inr_per_10g)
+    ?? toNumber(quote.close)
     ?? (perGram === null ? null : perGram * 10)
   return {
     ...quote,
     inr_per_gram: perGram,
-    close,
+    inr_10g: per10g,
+    usd_oz: toNumber(quote.usd_oz) ?? toNumber(quote.usd_per_oz),
+    close: per10g,
     open: toNumber(quote.open) ?? toNumber(quote.open_per_10g),
+    // Backend feed state is authoritative; `live` remains for older payloads.
+    feed_status: quote.feed_status || (quote.live ? 'LIVE' : 'STALE'),
     live: Boolean(quote.live),
   }
 }
@@ -45,6 +50,7 @@ function normalizeSnapshot(data) {
       XAG: normalizeQuote(metals.XAG),
     },
     fx: data.fx || {},
+    market: data.market || null,
     feed: data.feed || null,
   }
 }

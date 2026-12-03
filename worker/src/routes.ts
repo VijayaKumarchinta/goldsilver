@@ -7,28 +7,36 @@ import type { Env } from "./env.js";
 import { adminAllowed, json, preflight } from "./http.js";
 import { handleUpdate } from "./bot/router.js";
 import { activeChatCount, countByCadence } from "./bot/store.js";
+import { marketState, nextUpdateAt, parseHolidays } from "./market/calendar.js";
 import { chartHistory } from "./market/history.js";
 import { purityRows } from "./market/purity.js";
 import type { Snapshot } from "./market/snapshot.js";
 import { feedHealth, latestSnapshot } from "./market/store.js";
-import { lastSentAt, pendingCount, recentJobs } from "./queue/jobs.js";
+import { lastJobSummary, lastSentAt, pendingCount, recentJobs } from "./queue/jobs.js";
 import { getMe } from "./telegram/api.js";
-import { nextSlotDate } from "./time.js";
+import { formatIstTime, formatIstWeekday } from "./time.js";
 
 function quoteBody(metal: Snapshot["metals"]["XAU"] | undefined) {
   if (!metal) return null;
   return {
+    // Existing shape, kept so older clients keep working.
     open: metal.open_per_10g === undefined || metal.open_per_10g === null
       ? null
       : round2(metal.open_per_10g),
-    close: round2(metal.inr_per_gram * 10),
+    close: round2(metal.inr_per_10g),
     usd_per_oz: round2(metal.usd_per_oz),
     inr_per_gram: round2(metal.inr_per_gram),
     updated_at: metal.updated_at,
     source: metal.source,
     live: metal.live,
     estimated: false,
-    spot_inr_per_10g: round2(metal.inr_per_gram * 10),
+    spot_inr_per_10g: round2(metal.inr_per_10g),
+    // International spot payload.
+    usd_oz: round2(metal.usd_per_oz),
+    inr_gram: round2(metal.inr_per_gram),
+    inr_10g: round2(metal.inr_per_10g),
+    observed_at: metal.updated_at,
+    feed_status: metal.feed_status,
   };
 }
 
@@ -42,15 +50,23 @@ function redact(env: Env, value: string | null): string | null {
 
 async function deliveryStatus(env: Env) {
   const interval = num(env.UPDATE_INTERVAL_MINUTES, 10);
-  const pending = await pendingCount(env);
-  const lastSent = await lastSentAt(env);
+  const [pending, lastSent, lastJob] = await Promise.all([
+    pendingCount(env),
+    lastSentAt(env),
+    lastJobSummary(env),
+  ]);
   return {
     pending_count: pending,
     last_sent_at: lastSent,
-    next_send_at: nextSlotDate(new Date(), interval).toISOString(),
+    // Market-aware: while closed, the next check is the first slot after the
+    // next open, never a slot inside a closure.
+    next_send_at: nextUpdateAt(new Date(), interval, marketState(new Date(), parseHolidays(env.MARKET_HOLIDAYS))),
     interval_minutes: interval,
-    last_periodic_attempt_at: lastSent,
-    last_periodic_status: null,
+    // Report what actually happened to the newest job; a hardcoded null made
+    // the dashboard claim "Delivered" through a failing or stuck queue.
+    last_periodic_attempt_at: lastJob?.updated_at ?? lastSent,
+    last_periodic_status: lastJob?.status ?? null,
+    last_periodic_error: redact(env, lastJob?.last_error ?? null),
     last_periodic_sent_at: lastSent,
   };
 }
@@ -63,8 +79,25 @@ async function pricesLatest(env: Env, request: Request): Promise<Response> {
   return json(env, {
     gold: quoteBody(snapshot.metals.XAU),
     silver: quoteBody(snapshot.metals.XAG),
-    fx: { USD_INR: round2(snapshot.fx.USD_INR) },
+    fx: {
+      // Four decimals: the same precision the Telegram message prints.
+      USD_INR: Math.round(snapshot.fx.USD_INR * 10_000) / 10_000,
+      provider: snapshot.fx.FX_PROVIDER ?? null,
+      observed_at: snapshot.fx.FX_OBSERVED_AT ?? null,
+      freshness: snapshot.fx.FX_FRESHNESS ?? null,
+    },
     market_open: snapshot.market_open,
+    market: {
+      international_spot_status: snapshot.market.status,
+      closed_reason: snapshot.market.closed_reason,
+      next_open_at: snapshot.market.next_open_at,
+      next_update_at: snapshot.market.next_update_at,
+      // IST labels computed once here so no client does time arithmetic.
+      next_open_ist: snapshot.market.next_open_at
+        ? formatIstWeekday(snapshot.market.next_open_at)
+        : null,
+      next_update_ist: formatIstTime(snapshot.market.next_update_at),
+    },
     captured_at: snapshot.captured_at,
     feed: await feedHealth(env),
   }, 200, request);

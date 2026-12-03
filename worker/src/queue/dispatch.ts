@@ -5,7 +5,7 @@
 import { num } from "../env.js";
 import type { Env } from "../env.js";
 import { generateText } from "../ai/generator.js";
-import { loadSnapshot, type Snapshot } from "../market/store.js";
+import { loadSnapshot, refreshSnapshot, type Snapshot } from "../market/store.js";
 import { sendMessage, type SendOutcome } from "../telegram/api.js";
 import { createRateLimiter } from "./rate_limiter.js";
 import { batch } from "../db.js";
@@ -50,7 +50,10 @@ export async function dispatchPending(env: Env, now: Date = new Date()): Promise
     if (!snapshots.has(job.snapshot_id)) {
       snapshots.set(job.snapshot_id, await loadSnapshot(env, job.snapshot_id));
     }
-    const snapshot = snapshots.get(job.snapshot_id) ?? null;
+    const stored = snapshots.get(job.snapshot_id) ?? null;
+    // A job can be delivered minutes after it was queued; describe the market
+    // as it is now, not as it was when the snapshot was captured.
+    const snapshot = stored ? refreshSnapshot(env, stored, now) : null;
     if (!snapshot) {
       statements.push(...finishStatementAsStatements(env, job, { ok: false, detail: "snapshot_missing", terminal: true }, now));
       result.dead += 1;
@@ -65,7 +68,15 @@ export async function dispatchPending(env: Env, now: Date = new Date()): Promise
     }
 
     const generated = await generateText(env, snapshot, job.kind, job.slot_key, payload);
-    const outcome: SendOutcome = await sendMessage(env, job.chat_id, generated.text, {}, rateLimiter);
+    // Plain text only: no parse_mode, so Telegram cannot reject the body for
+    // an unescaped character. The formatter adds no markup at all.
+    const outcome: SendOutcome = await sendMessage(
+      env,
+      job.chat_id,
+      generated.text,
+      { markdown: false },
+      rateLimiter,
+    );
 
     statements.push(...finishStatementAsStatements(env, job, outcome, now));
     if (outcome.ok) {

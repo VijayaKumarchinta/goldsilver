@@ -57,6 +57,48 @@ export function formatIst(iso: string | null | undefined): string {
   return `${pad(p.day)} ${months[p.month - 1]} ${p.year}, ${pad(hour12)}:${pad(p.minute)} ${suffix} IST`;
 }
 
+const MONTHS = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+function time12(hour: number, minute: number): string {
+  const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+  const suffix = hour < 12 ? "AM" : "PM";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(hour12)}:${pad(minute)} ${suffix}`;
+}
+
+/** "03 Dec, 05:30 AM IST" - the Telegram header timestamp. */
+export function formatIstCompact(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso;
+  const p = istParts(at);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(p.day)} ${MONTHS[p.month - 1]}, ${time12(p.hour, p.minute)} IST`;
+}
+
+/** "05:40 AM IST" - short labels for next update and last price. */
+export function formatIstTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso;
+  const p = istParts(at);
+  return `${time12(p.hour, p.minute)} IST`;
+}
+
+/** "Mon 07 Dec, 04:30 AM IST" - next open. */
+export function formatIstWeekday(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso;
+  const p = istParts(at);
+  const weekday = new Intl.DateTimeFormat("en-GB", { timeZone: IST, weekday: "short" }).format(at);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${weekday} ${pad(p.day)} ${MONTHS[p.month - 1]}, ${time12(p.hour, p.minute)} IST`;
+}
+
 /**
  * Start of the delivery slot `now` falls into, aligned to the IST clock.
  * The IST offset is 30 minutes, a multiple of the 10-minute cadence, so UTC

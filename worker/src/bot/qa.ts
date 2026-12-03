@@ -5,8 +5,9 @@ import { all, first } from "../db.js";
 import type { Env } from "../env.js";
 
 import { formatIst, istHourInstant, istParts } from "../time.js";
+import type { MetalName } from "../metals.js";
 
-export type MetalName = "gold" | "silver";
+export type { MetalName } from "../metals.js";
 
 const SYMBOL: Record<MetalName, "XAU" | "XAG"> = { gold: "XAU", silver: "XAG" };
 const LABEL: Record<MetalName, string> = { gold: "Gold 24K", silver: "Silver 999" };

@@ -3,8 +3,10 @@
 //
 //   1. fetch and store the quote;
 //   2. archive a chart snapshot on the chart cadence;
-//   3. decide whether a delivery slot is due, and fan it out;
-//   4. let the caller run the delivery sweep.
+//   3. fan out a delivery slot only when the market is open, both feeds and FX
+//      are fresh, the price changed, and the slot is unclaimed;
+//   4. send one closed notice when the market leaves OPEN;
+//   5. let the caller run the delivery sweep.
 //
 // Slot ownership is decided by inserting the slot key into `slots`, whose
 // primary key is the idempotency check. Two invocations in the same minute
@@ -13,11 +15,19 @@
 import { num } from "../env.js";
 import type { Env } from "../env.js";
 import { fetchQuote } from "../providers/gold.js";
+import { marketState, type MarketStatus } from "../market/calendar.js";
 import { findAlertTargets } from "../market/anomaly.js";
-import { buildSnapshot, messageSafe, type Snapshot } from "../market/snapshot.js";
-import { saveLiveQuote, saveSnapshot, todayOpen } from "../market/store.js";
-import { enqueue, enqueueForCadence } from "../queue/jobs.js";
-import { istParts, marketBoundary, marketOpen } from "../time.js";
+import { messageSafe, type Snapshot } from "../market/snapshot.js";
+import {
+  feedStaleSeconds,
+  holidaysFor,
+  saveLiveQuote,
+  saveSnapshot,
+  todayOpen,
+  snapshotFromQuote,
+} from "../market/store.js";
+import { enqueue, enqueueForCadence, lastDeliveredPrices } from "../queue/jobs.js";
+import { istParts } from "../time.js";
 
 const MIN_ASK_DAILY = 1;
 const MAX_ASK_DAILY = 500;
@@ -47,10 +57,13 @@ export interface TickResult {
   status: "ok" | "feed_unavailable";
   captured_at?: string;
   snapshot_id?: number;
+  market_status: MarketStatus;
   archived: boolean;
   slots: string[];
   queued: number;
   alerts: number;
+  /** A slot that was due but skipped because prices had not moved. */
+  unchanged?: boolean;
   feedError?: string;
 }
 
@@ -63,21 +76,58 @@ export async function claimSlot(env: Env, slotKey: string, now: Date): Promise<b
   return (result.meta.changes ?? 0) > 0;
 }
 
+/** True when the newest price differs from the last delivered one. */
+async function priceChanged(env: Env, snapshot: Snapshot): Promise<boolean> {
+  const last = await lastDeliveredPrices(env);
+  if (!last) return true;
+  const threshold = Number(env.MIN_PRICE_CHANGE_PERCENT ?? 0);
+  const moved = (current: number | undefined, previous: number | undefined): boolean => {
+    if (typeof current !== "number" || typeof previous !== "number" || previous <= 0) return true;
+    if (current === previous) return false;
+    if (!Number.isFinite(threshold) || threshold <= 0) return true;
+    return (Math.abs(current - previous) / previous) * 100 >= threshold;
+  };
+  return (
+    moved(snapshot.metals.XAU?.inr_per_gram, last.gold) ||
+    moved(snapshot.metals.XAG?.inr_per_gram, last.silver)
+  );
+}
+
+async function previousMarketStatus(env: Env): Promise<MarketStatus | null> {
+  const row = await env.DB.prepare(
+    "SELECT market_status FROM live_quote WHERE id = 1",
+  ).first<{ market_status: string | null }>();
+  const value = row?.market_status;
+  return value === "OPEN" || value === "CLOSED" || value === "BREAK" ? value : null;
+}
+
 export async function dataTick(env: Env, now: Date = new Date()): Promise<TickResult> {
+  const state = marketState(now, holidaysFor(env));
   const result: TickResult = {
     status: "ok",
+    market_status: state.status,
     archived: false,
     slots: [],
     queued: 0,
     alerts: 0,
   };
 
+  const before = await previousMarketStatus(env);
+
   let snapshot: Snapshot | null = null;
   try {
-    const quote = await fetchQuote(fetch, num(env.FEED_STALE_SECONDS, 300));
-    await saveLiveQuote(env.DB, quote);
+    // A successful HTTP response is not enough: the provider quote itself must
+    // be fresh, and the FX rate must be usable before INR values are published.
+    const quote = await fetchQuote(
+      fetch,
+      feedStaleSeconds(env),
+      num(env.FX_STALE_SECONDS, 300),
+      10_000,
+      now,
+    );
+    await saveLiveQuote(env.DB, quote, { marketStatus: state.status, feedStatus: "LIVE" });
     const opens = await todayOpen(env.DB, now);
-    snapshot = buildSnapshot(quote, opens, now);
+    snapshot = snapshotFromQuote(env, quote, opens, now);
     result.captured_at = snapshot.captured_at;
   } catch (error) {
     // Keep the previous quote in place; the feed-health block tells the
@@ -94,55 +144,57 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
   const ist = istParts(now);
   const minute = ist.minute;
 
-  const periodicDue = minute % interval === 0;
-  const boundary = marketBoundary(now);
-  const isOpen = marketOpen(now);
-
   // Chart history is written on its own cadence, but not on a minute that is
   // already writing a delivery snapshot.
+  const periodicDue = minute % interval === 0;
   if (!periodicDue && minute % chartEvery === 0) {
     await saveSnapshot(env, snapshot, "chart_update");
     result.archived = true;
   }
 
-  // Each cadence gets its own slot key. The Python scheduler fanned every
-  // 10-minute slot out to `hourly` subscribers only, so anyone who chose `10m`
-  // never received anything.
-  if (periodicDue) {
-    const slotTime = new Date(Math.floor(now.getTime() / (interval * 60_000)) * interval * 60_000);
-    const slotKey = `periodic:${interval}m:${slotTime.toISOString()}`;
-    const delivered = await deliver(env, snapshot, now, slotKey, `${interval}m`, "periodic");
-    if (delivered) {
-      result.slots.push(slotKey);
-      result.snapshot_id = delivered.snapshotId;
-      result.queued += delivered.queued;
-      result.alerts = await fanOutAlerts(env, snapshot, delivered.snapshotId, now);
-    }
-
-    if (ist.minute === 0) {
-      const hourlySlot = `periodic:hourly:${slotTime.toISOString()}`;
-      const hourly = await deliver(env, snapshot, now, hourlySlot, "hourly", "periodic");
-      if (hourly) {
-        result.slots.push(hourlySlot);
-        result.queued += hourly.queued;
+  // Scheduled updates need an open market, live feeds, a fresh FX rate (both
+  // enforced by the successful fetch above), a changed price and a free slot.
+  if (periodicDue && state.status === "OPEN") {
+    const changed = await priceChanged(env, snapshot);
+    if (changed) {
+      const slotTime = new Date(Math.floor(now.getTime() / (interval * 60_000)) * interval * 60_000);
+      const slotKey = `periodic:${interval}m:${slotTime.toISOString()}`;
+      const delivered = await deliver(env, snapshot, now, slotKey, `${interval}m`, "periodic");
+      if (delivered) {
+        result.slots.push(slotKey);
+        result.snapshot_id = delivered.snapshotId;
+        result.queued += delivered.queued;
+        result.alerts = await fanOutAlerts(env, snapshot, delivered.snapshotId, now);
       }
+
+      if (ist.minute === 0) {
+        const hourlySlot = `periodic:hourly:${slotTime.toISOString()}`;
+        const hourly = await deliver(env, snapshot, now, hourlySlot, "hourly", "periodic");
+        if (hourly) {
+          result.slots.push(hourlySlot);
+          result.queued += hourly.queued;
+        }
+      }
+    } else {
+      result.unchanged = true;
     }
   }
 
-  // Market boundary notices go to open/close subscribers. The close notice is
-  // sent at the 21:00 UTC break; the Python version gated it on the market
-  // still being open, so it could never fire.
-  if (boundary) {
-    const weekday = now.getUTCDay();
-    const tradingDay = weekday >= 1 && weekday <= 5;
-    if (boundary === "open" ? isOpen : tradingDay) {
-      const kind = boundary === "open" ? "market_open" : "market_close";
-      const slotKey = `market:${boundary}:${ist.date}`;
-      const delivered = await deliver(env, snapshot, now, slotKey, "open_close", kind);
-      if (delivered) {
-        result.slots.push(slotKey);
-        result.queued += delivered.queued;
-      }
+  // Exactly one notice per market transition. The closure's start time is the
+  // slot key, so a restart mid-closure cannot repeat it.
+  if (before === "OPEN" && state.status !== "OPEN") {
+    const slotKey = `market_closed:${state.closed_since ?? now.toISOString().slice(0, 13)}`;
+    const delivered = await deliver(env, snapshot, now, slotKey, "open_close", "market_closed");
+    if (delivered) {
+      result.slots.push(slotKey);
+      result.queued += delivered.queued;
+    }
+  } else if (before !== null && before !== "OPEN" && state.status === "OPEN") {
+    const slotKey = `market_open:${now.toISOString().slice(0, 13)}`;
+    const delivered = await deliver(env, snapshot, now, slotKey, "open_close", "market_open");
+    if (delivered) {
+      result.slots.push(slotKey);
+      result.queued += delivered.queued;
     }
   }
 
@@ -192,4 +244,3 @@ async function fanOutAlerts(
   }
   return created;
 }
-

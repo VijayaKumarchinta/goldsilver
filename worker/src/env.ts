@@ -14,7 +14,16 @@ export interface Env {
   // Vars (wrangler.toml or environment)
   UPDATE_INTERVAL_MINUTES?: string;
   CHART_SNAPSHOT_MINUTES?: string;
+  /** @deprecated alias of MARKET_DATA_STALE_SECONDS; kept for older deploys. */
   FEED_STALE_SECONDS?: string;
+  /** Feed is LIVE only while the source quote is at most this old. Default 180. */
+  MARKET_DATA_STALE_SECONDS?: string;
+  /** USD/INR is usable only while at most this old. Default 300. */
+  FX_STALE_SECONDS?: string;
+  /** Minimum change, in percent, before a scheduled update is sent. 0 = any. */
+  MIN_PRICE_CHANGE_PERCENT?: string;
+  /** Comma-separated New York holiday dates (YYYY-MM-DD), replacing the default list. */
+  MARKET_HOLIDAYS?: string;
   SWEEP_LIMIT?: string;
   AI_MESSAGE_ENABLED?: string;
   LLM_PROVIDER?: string;

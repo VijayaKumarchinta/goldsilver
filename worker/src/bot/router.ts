@@ -143,9 +143,8 @@ export async function handleUpdate(env: Env, update: Record<string, any>): Promi
       const sent = await sendMessage(
         env,
         chatId,
-        formatPriceMessage(snapshot, "periodic_update", {
-          intervalMinutes: Number(env.UPDATE_INTERVAL_MINUTES ?? 10),
-        }),
+        formatPriceMessage(snapshot, "periodic_update"),
+        // Price messages are plain text with no parse_mode.
         { markdown: false },
       );
       if (!sent.ok) await reply("Prices are temporarily unavailable. Please try again shortly.");

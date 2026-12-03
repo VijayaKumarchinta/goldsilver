@@ -7,6 +7,7 @@ import type { Env } from "../env.js";
 import { formatAlertMessage, formatPriceMessage } from "../format/message.js";
 import type { Snapshot } from "../market/snapshot.js";
 import { round2 } from "../db.js";
+import { normalizeMetals, type MetalName } from "../metals.js";
 import { chatCompletion, resolveConfig, type ChatMessage } from "./llm.js";
 import { verifyCommentary } from "./verifier.js";
 
@@ -22,26 +23,34 @@ function number(value: number | undefined): string {
   return typeof value === "number" ? round2(value).toFixed(2) : "";
 }
 
-function buildPrompt(snapshot: Snapshot, kind: string): ChatMessage[] {
-  const gold = snapshot.metals.XAU;
-  const silver = snapshot.metals.XAG;
+function buildPrompt(snapshot: Snapshot, kind: string, metals: MetalName[]): ChatMessage[] {
+  const lines: string[] = [];
+  if (metals.includes("gold")) {
+    const gold = snapshot.metals.XAU;
+    lines.push(
+      gold
+        ? `Gold 24K: INR ${number(gold.inr_per_gram)}/g, INR ${number(gold.inr_per_10g)}/10g`
+        : "Gold 24K: INR not available",
+    );
+  }
+  if (metals.includes("silver")) {
+    const silver = snapshot.metals.XAG;
+    lines.push(
+      silver
+        ? `Silver 999: INR ${number(silver.inr_per_gram)}/g, INR ${number(silver.inr_per_10g)}/10g`
+        : "Silver 999: INR not available",
+    );
+  }
+  lines.push(
+    `USD/INR: ${number(snapshot.fx.USD_INR)}`,
+    `Quote time: ${snapshot.captured_at}`,
+  );
 
   const system =
     "You are a concise market-commentary assistant. Answer in at most two " +
     "sentences in plain English. Use only the figures in the payload below; " +
     "do not invent numbers, do not mention sources, and do not offer advice. " +
     "If a figure is missing, say so briefly.";
-
-  const lines = [
-    gold
-      ? `Gold 24K: INR ${number(gold.inr_per_gram)}/g, INR ${number(gold.inr_per_10g)}/10g`
-      : "Gold 24K: INR not available",
-    silver
-      ? `Silver 999: INR ${number(silver.inr_per_gram)}/g, INR ${number(silver.inr_per_10g)}/10g`
-      : "Silver 999: INR not available",
-    `USD/INR: ${number(snapshot.fx.USD_INR)}`,
-    `Quote time: ${snapshot.captured_at}`,
-  ];
 
   return [
     { role: "system", content: system },
@@ -67,19 +76,18 @@ export async function generateText(
     typeof payload.reason === "string" && payload.reason.trim()
       ? payload.reason
       : "Price move detected";
+  // Jobs carry the subscriber's metals; an old or missing payload means both.
+  const metals = normalizeMetals(payload.metals);
 
   const fallback = (reason: string): GeneratedText => ({
     text:
       kind === "alert"
-        ? formatAlertMessage(alertReason, snapshot)
-        : formatPriceMessage(snapshot, kind, {
-            // The next-update line must match the slot this job belongs to, so
-            // an hourly subscriber is not told to expect another message in ten
-            // minutes.
-            intervalMinutes: slotKey.includes(":hourly:")
-              ? 60
-              : Number(env.UPDATE_INTERVAL_MINUTES ?? 10),
-          }),
+        ? formatAlertMessage(alertReason, snapshot, {
+            symbol: typeof payload.symbol === "string" ? payload.symbol : undefined,
+          })
+        // The next-update line comes from the backend snapshot, so every
+        // subscriber sees the same scheduled check.
+        : formatPriceMessage(snapshot, kind, { metals }),
     outcome: "ai_fallback",
     reason,
   });
@@ -93,7 +101,7 @@ export async function generateText(
   if (!config.model) return fallback("model_not_configured");
 
   try {
-    const { text, latencyMs } = await chatCompletion(env, buildPrompt(snapshot, kind), {
+    const { text, latencyMs } = await chatCompletion(env, buildPrompt(snapshot, kind, metals), {
       temperature: 0.2,
       maxTokens: 220,
     });

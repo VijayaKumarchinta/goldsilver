@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { claimSlot } from "../src/automation/tick.js";
 import { handleUpdate } from "../src/bot/router.js";
 import { loadSnapshot, saveSnapshot } from "../src/market/store.js";
-import { claimJobs, enqueue, enqueueForCadence, reclaimStale } from "../src/queue/jobs.js";
+import { claimJobs, enqueue, enqueueForCadence, lastJobSummary, reclaimStale } from "../src/queue/jobs.js";
 import type { Env } from "../src/env.js";
 import { snapshot } from "./fixtures.js";
 
@@ -17,15 +17,20 @@ async function reset(): Promise<void> {
   }
 }
 
-async function addChat(chatId: number, cadence = "10m", enabled = 1): Promise<void> {
+async function addChat(
+  chatId: number,
+  cadence = "10m",
+  enabled = 1,
+  metals = '["gold","silver"]',
+): Promise<void> {
   const now = new Date().toISOString();
   await db.prepare(
     `INSERT INTO chats (chat_id, chat_type, status, created_at) VALUES (?, 'private', 'active', ?)`,
   ).bind(chatId, now).run();
   await db.prepare(
     `INSERT INTO subscriptions (chat_id, metals, cadence, enabled, updated_at)
-     VALUES (?, '["gold","silver"]', ?, ?, ?)`,
-  ).bind(chatId, cadence, enabled, now).run();
+     VALUES (?, ?, ?, ?, ?)`,
+  ).bind(chatId, metals, cadence, enabled, now).run();
 }
 
 beforeEach(reset);
@@ -71,6 +76,21 @@ describe("enqueue", () => {
 
     expect(await enqueueForCadence(workerEnv, "10m", id, "periodic", "periodic:10m:y")).toBe(1);
   });
+
+  it("puts each subscriber's metal choice in the job payload", async () => {
+    await addChat(1, "10m", 1, '["gold"]');
+    await addChat(2, "10m", 1, "[]");
+    const id = await saveSnapshot(workerEnv, snapshot, "periodic_update");
+
+    await enqueueForCadence(workerEnv, "10m", id, "periodic", "periodic:10m:z");
+    const rows = await db.prepare(
+      "SELECT chat_id, payload FROM jobs ORDER BY chat_id",
+    ).all<{ chat_id: number; payload: string }>();
+
+    expect(JSON.parse(rows.results[0].payload).metals).toEqual(["gold"]);
+    // A corrupt or empty selection must fall back to both, never send nothing.
+    expect(JSON.parse(rows.results[1].payload).metals).toEqual(["gold", "silver"]);
+  });
 });
 
 describe("claim", () => {
@@ -103,6 +123,26 @@ describe("claim", () => {
     const reclaimed = await claimJobs(workerEnv, 10, later);
     expect(reclaimed).toHaveLength(1);
     expect(reclaimed[0].attempts).toBe(2);
+  });
+});
+
+describe("last job summary", () => {
+  it("reports the newest job so the dashboard can show a failure", async () => {
+    expect(await lastJobSummary(workerEnv)).toBeNull();
+
+    await addChat(1);
+    const id = await saveSnapshot(workerEnv, snapshot, "periodic_update");
+    await enqueue(workerEnv, { chatId: 1, snapshotId: id, kind: "periodic", slotKey: "s1" });
+    const [job] = await claimJobs(workerEnv, 10);
+    await db
+      .prepare("UPDATE jobs SET status = 'failed', attempts = 3, last_error = ? WHERE id = ?")
+      .bind("telegram_http_400: Bad Request", job.id)
+      .run();
+
+    const summary = await lastJobSummary(workerEnv);
+    expect(summary?.status).toBe("failed");
+    expect(summary?.attempts).toBe(3);
+    expect(summary?.last_error).toContain("telegram_http_400");
   });
 });
 

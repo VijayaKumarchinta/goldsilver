@@ -1,11 +1,21 @@
 // Persistence for market data: the single live row, the history snapshots and
 // the derived reads the API needs.
+//
+// Each stored snapshot keeps its own FX value and observation times, so history
+// is never recalculated with today's exchange rate.
 
 import { all, first, run, batch } from "../db.js";
+import { num } from "../env.js";
 import type { Env } from "../env.js";
 import type { Quote } from "../providers/gold.js";
 import { istHourInstant } from "../time.js";
-import { buildSnapshot, type MetalSymbol, type Snapshot } from "./snapshot.js";
+import { marketState, nextUpdateAt, parseHolidays, type FeedStatus } from "./calendar.js";
+import {
+  buildSnapshot,
+  worstFeedStatus,
+  type MetalSymbol,
+  type Snapshot,
+} from "./snapshot.js";
 
 export type { MetalSymbol, Snapshot } from "./snapshot.js";
 
@@ -15,35 +25,87 @@ interface LiveRow {
   gold_inr_per_gram: number;
   silver_usd_per_oz: number;
   silver_inr_per_gram: number;
+  gold_inr_per_10g: number | null;
+  silver_inr_per_10g: number | null;
   fx_rate: number;
   provider: string;
   last_success_at: string;
+  fx_provider: string | null;
+  fx_observed_at: string | null;
+  gold_observed_at: string | null;
+  silver_observed_at: string | null;
+  feed_status: string | null;
+  market_status: string | null;
 }
 
-export async function saveLiveQuote(db: D1Database, quote: Quote): Promise<void> {
+export function feedStaleSeconds(env: Env): number {
+  return num(env.MARKET_DATA_STALE_SECONDS ?? env.FEED_STALE_SECONDS, 180);
+}
+
+export function holidaysFor(env: Env): string[] {
+  return parseHolidays(env.MARKET_HOLIDAYS);
+}
+
+function statusFromAge(
+  observedAt: string | null | undefined,
+  fallback: string | null,
+  now: Date,
+  staleSeconds: number,
+): FeedStatus {
+  const at = observedAt ?? fallback;
+  if (!at) return "UNAVAILABLE";
+  const parsed = Date.parse(at);
+  if (!Number.isFinite(parsed)) return "UNAVAILABLE";
+  return (now.getTime() - parsed) / 1000 <= staleSeconds ? "LIVE" : "STALE";
+}
+
+export async function saveLiveQuote(
+  db: D1Database,
+  quote: Quote,
+  state: { marketStatus: string; feedStatus: FeedStatus },
+): Promise<void> {
   await run(
     db,
     `INSERT INTO live_quote
-       (id, captured_at, gold_usd_per_oz, gold_inr_per_gram,
-        silver_usd_per_oz, silver_inr_per_gram, fx_rate, provider, last_success_at)
-     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+       (id, captured_at, gold_usd_per_oz, gold_inr_per_gram, gold_inr_per_10g,
+        silver_usd_per_oz, silver_inr_per_gram, silver_inr_per_10g,
+        fx_rate, provider, last_success_at,
+        fx_provider, fx_observed_at, gold_observed_at, silver_observed_at,
+        feed_status, market_status)
+     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (id) DO UPDATE SET
        captured_at = excluded.captured_at,
        gold_usd_per_oz = excluded.gold_usd_per_oz,
        gold_inr_per_gram = excluded.gold_inr_per_gram,
+       gold_inr_per_10g = excluded.gold_inr_per_10g,
        silver_usd_per_oz = excluded.silver_usd_per_oz,
        silver_inr_per_gram = excluded.silver_inr_per_gram,
+       silver_inr_per_10g = excluded.silver_inr_per_10g,
        fx_rate = excluded.fx_rate,
        provider = excluded.provider,
-       last_success_at = excluded.last_success_at`,
+       last_success_at = excluded.last_success_at,
+       fx_provider = excluded.fx_provider,
+       fx_observed_at = excluded.fx_observed_at,
+       gold_observed_at = excluded.gold_observed_at,
+       silver_observed_at = excluded.silver_observed_at,
+       feed_status = excluded.feed_status,
+       market_status = excluded.market_status`,
     quote.captured_at,
     quote.metals.XAU.usd_per_oz,
     quote.metals.XAU.inr_per_gram,
+    quote.metals.XAU.inr_per_10g,
     quote.metals.XAG.usd_per_oz,
     quote.metals.XAG.inr_per_gram,
+    quote.metals.XAG.inr_per_10g,
     quote.fx,
     quote.provider,
     new Date().toISOString(),
+    quote.fx_provider,
+    quote.fx_observed_at,
+    quote.metals.XAU.updated_at,
+    quote.metals.XAG.updated_at,
+    state.feedStatus,
+    state.marketStatus,
   );
 }
 
@@ -77,57 +139,122 @@ export async function todayOpen(
 
 export interface FeedHealth {
   stale: boolean;
+  status: FeedStatus;
   last_success_at: string | null;
   age_seconds: number;
   threshold_seconds: number;
 }
 
 export async function feedHealth(env: Env, now: Date = new Date()): Promise<FeedHealth> {
-  const threshold = Number(env.FEED_STALE_SECONDS ?? 300);
-  const row = await first<{ last_success_at: string | null }>(
+  const threshold = feedStaleSeconds(env);
+  const row = await first<{
+    last_success_at: string | null;
+    gold_observed_at: string | null;
+    silver_observed_at: string | null;
+    fx_observed_at: string | null;
+  }>(
     env.DB,
-    "SELECT last_success_at FROM live_quote WHERE id = 1",
+    `SELECT last_success_at, gold_observed_at, silver_observed_at, fx_observed_at
+       FROM live_quote WHERE id = 1`,
   );
   const last = row?.last_success_at ?? null;
   const age = last ? Math.max(0, Math.round((now.getTime() - Date.parse(last)) / 1000)) : null;
+  const status = worstFeedStatus(
+    statusFromAge(row?.gold_observed_at, last, now, threshold),
+    statusFromAge(row?.silver_observed_at, last, now, threshold),
+  );
   return {
-    stale: age === null || age >= threshold,
+    stale: status !== "LIVE",
+    status,
     last_success_at: last,
     age_seconds: age ?? 0,
     threshold_seconds: threshold,
   };
 }
 
-/** The newest accepted quote as a snapshot, with the day's opening prints. */
+/** The newest accepted quote as a snapshot, with current market/feed state. */
 export async function latestSnapshot(env: Env, now: Date = new Date()): Promise<Snapshot | null> {
   const row = await first<LiveRow>(env.DB, "SELECT * FROM live_quote WHERE id = 1");
   if (!row) return null;
 
   const opens = await todayOpen(env.DB, now);
-  const quote: Quote = {
-    provider: row.provider,
+  const market = marketState(now, holidaysFor(env));
+  const interval = num(env.UPDATE_INTERVAL_MINUTES, 10);
+  const threshold = feedStaleSeconds(env);
+  const xauFeed = statusFromAge(row.gold_observed_at, row.captured_at, now, threshold);
+  const xagFeed = statusFromAge(row.silver_observed_at, row.captured_at, now, threshold);
+  const feed = worstFeedStatus(xauFeed, xagFeed);
+
+  const metal = (
+    symbol: MetalSymbol,
+    usdPerOz: number,
+    inrPerGram: number,
+    inrPer10g: number | null,
+    observedAt: string | null,
+    status: FeedStatus,
+  ) => ({
+    usd_per_oz: usdPerOz,
+    inr_per_gram: inrPerGram,
+    inr_per_10g: inrPer10g ?? Math.round(inrPerGram * 1000) / 100,
+    updated_at: observedAt ?? row.captured_at,
+    retrieved_at: row.captured_at,
+    source: `${row.provider} - spot`,
+    live: status === "LIVE",
+    feed_status: status,
+    open_per_10g: opens[symbol] === undefined ? null : opens[symbol]! * 10,
+  });
+
+  return {
     captured_at: row.captured_at,
-    fx: row.fx_rate,
+    base_currency: "USD",
+    output_currency: "INR",
+    market_open: market.status === "OPEN",
+    market: { ...market, next_update_at: nextUpdateAt(now, interval, market) },
     metals: {
-      XAU: {
-        usd_per_oz: row.gold_usd_per_oz,
-        inr_per_gram: row.gold_inr_per_gram,
-        inr_per_10g: row.gold_inr_per_gram * 10,
-        updated_at: row.captured_at,
-        source: `${row.provider} - spot`,
-        live: true,
-      },
-      XAG: {
-        usd_per_oz: row.silver_usd_per_oz,
-        inr_per_gram: row.silver_inr_per_gram,
-        inr_per_10g: row.silver_inr_per_gram * 10,
-        updated_at: row.captured_at,
-        source: `${row.provider} - spot`,
-        live: true,
-      },
+      XAU: metal("XAU", row.gold_usd_per_oz, row.gold_inr_per_gram, row.gold_inr_per_10g, row.gold_observed_at, xauFeed),
+      XAG: metal("XAG", row.silver_usd_per_oz, row.silver_inr_per_gram, row.silver_inr_per_10g, row.silver_observed_at, xagFeed),
     },
+    fx: {
+      USD_INR: row.fx_rate,
+      FX_SOURCE: row.fx_provider ?? row.provider,
+      FX_PROVIDER: row.fx_provider ?? row.provider,
+      FX_OBSERVED_AT: row.fx_observed_at ?? row.captured_at,
+      FX_FRESHNESS: xauFeed,
+    },
+    feed_status: feed,
   };
-  return buildSnapshot(quote, opens, now);
+}
+
+/**
+ * Overlay the current schedule and feed freshness on a stored snapshot, so a
+ * queued message cannot describe the market as open after it has closed.
+ */
+export function refreshSnapshot(env: Env, snapshot: Snapshot, now: Date = new Date()): Snapshot {
+  const market = marketState(now, holidaysFor(env));
+  const interval = num(env.UPDATE_INTERVAL_MINUTES, 10);
+  const threshold = feedStaleSeconds(env);
+  const statusOf = (symbol: MetalSymbol): FeedStatus => {
+    const metal = snapshot.metals[symbol];
+    if (!metal) return "UNAVAILABLE";
+    const age = (now.getTime() - Date.parse(metal.updated_at)) / 1000;
+    return Number.isFinite(age) && age <= threshold ? "LIVE" : "STALE";
+  };
+  const xau = statusOf("XAU");
+  const xag = statusOf("XAG");
+  return {
+    ...snapshot,
+    market_open: market.status === "OPEN",
+    market: { ...market, next_update_at: nextUpdateAt(now, interval, market) },
+    metals: {
+      XAU: snapshot.metals.XAU
+        ? { ...snapshot.metals.XAU, live: xau === "LIVE", feed_status: xau }
+        : undefined,
+      XAG: snapshot.metals.XAG
+        ? { ...snapshot.metals.XAG, live: xag === "LIVE", feed_status: xag }
+        : undefined,
+    },
+    feed_status: worstFeedStatus(xau, xag),
+  };
 }
 
 /** Persist a snapshot so jobs can reference it and the chart can draw it. */
@@ -138,8 +265,10 @@ export async function saveSnapshot(
 ): Promise<number> {
   const inserted = await first<{ id: number }>(
     env.DB,
-    `INSERT INTO snapshots (event_type, captured_at, base_currency, output_currency, market_open)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO snapshots
+       (event_type, captured_at, base_currency, output_currency, market_open,
+        market_status, closed_reason, next_open_at, fx_provider, fx_observed_at, feed_status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (event_type, captured_at) DO NOTHING
      RETURNING id`,
     eventType,
@@ -147,6 +276,12 @@ export async function saveSnapshot(
     snapshot.base_currency,
     snapshot.output_currency,
     snapshot.market_open ? 1 : 0,
+    snapshot.market.status,
+    snapshot.market.closed_reason,
+    snapshot.market.next_open_at,
+    snapshot.fx.FX_PROVIDER ?? snapshot.metals.XAU?.source ?? "gold-api.com",
+    snapshot.fx.FX_OBSERVED_AT ?? snapshot.captured_at,
+    snapshot.feed_status,
   );
 
   if (!inserted) {
@@ -167,15 +302,29 @@ export async function saveSnapshot(
     if (!metal) continue;
     statements.push({
       sql: `INSERT INTO metal_prices
-             (snapshot_id, symbol, usd_per_oz, inr_per_gram, provider, provider_updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-      params: [inserted.id, symbol, metal.usd_per_oz, metal.inr_per_gram, metal.source, metal.updated_at],
+             (snapshot_id, symbol, usd_per_oz, inr_per_gram, inr_per_10g,
+              provider, provider_updated_at, feed_status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [
+        inserted.id,
+        symbol,
+        metal.usd_per_oz,
+        metal.inr_per_gram,
+        metal.inr_per_10g,
+        metal.source,
+        metal.updated_at,
+        metal.feed_status,
+      ],
     });
   }
   statements.push({
     sql: `INSERT INTO fx_rates (snapshot_id, base, quote, rate, provider)
           VALUES (?, 'USD', 'INR', ?, ?)`,
-    params: [inserted.id, snapshot.fx.USD_INR, snapshot.fx.FX_SOURCE ?? snapshot.metals.XAU?.source ?? "gold_api"],
+    params: [
+      inserted.id,
+      snapshot.fx.USD_INR,
+      snapshot.fx.FX_PROVIDER ?? snapshot.metals.XAU?.source ?? "gold-api.com",
+    ],
   });
 
   // One batch counts as a single query against the per-invocation limit.
@@ -190,9 +339,17 @@ export async function loadSnapshot(env: Env, snapshotId: number): Promise<Snapsh
     base_currency: string;
     output_currency: string;
     market_open: number;
+    market_status: string | null;
+    closed_reason: string | null;
+    next_open_at: string | null;
+    fx_provider: string | null;
+    fx_observed_at: string | null;
+    feed_status: string | null;
   }>(
     env.DB,
-    "SELECT captured_at, base_currency, output_currency, market_open FROM snapshots WHERE id = ?",
+    `SELECT captured_at, base_currency, output_currency, market_open, market_status,
+            closed_reason, next_open_at, fx_provider, fx_observed_at, feed_status
+       FROM snapshots WHERE id = ?`,
     snapshotId,
   );
   if (!head) return null;
@@ -201,8 +358,10 @@ export async function loadSnapshot(env: Env, snapshotId: number): Promise<Snapsh
     symbol: MetalSymbol;
     usd_per_oz: number;
     inr_per_gram: number;
+    inr_per_10g: number | null;
     provider: string;
     provider_updated_at: string;
+    feed_status: string | null;
   }>(env.DB, "SELECT * FROM metal_prices WHERE snapshot_id = ?", snapshotId);
 
   const fxRow = await first<{ rate: number; provider: string }>(
@@ -211,26 +370,52 @@ export async function loadSnapshot(env: Env, snapshotId: number): Promise<Snapsh
     snapshotId,
   );
 
+  const feedStatus = (head.feed_status ?? "LIVE") as FeedStatus;
   const snapshot: Snapshot = {
     captured_at: head.captured_at,
     base_currency: head.base_currency,
     output_currency: head.output_currency,
     market_open: head.market_open === 1,
+    market: {
+      status: (head.market_status ?? (head.market_open === 1 ? "OPEN" : "CLOSED")) as Snapshot["market"]["status"],
+      closed_reason: (head.closed_reason ?? null) as Snapshot["market"]["closed_reason"],
+      next_open_at: head.next_open_at,
+      closed_since: null,
+      next_update_at: new Date().toISOString(),
+    },
     metals: {},
-    fx: { USD_INR: fxRow?.rate ?? 0, FX_SOURCE: fxRow?.provider },
+    fx: {
+      USD_INR: fxRow?.rate ?? 0,
+      FX_SOURCE: fxRow?.provider ?? head.fx_provider ?? undefined,
+      FX_PROVIDER: head.fx_provider ?? fxRow?.provider ?? undefined,
+      FX_OBSERVED_AT: head.fx_observed_at ?? undefined,
+      FX_FRESHNESS: feedStatus,
+    },
+    feed_status: feedStatus,
   };
 
   for (const row of metals) {
+    const metalFeed = (row.feed_status ?? feedStatus) as FeedStatus;
     snapshot.metals[row.symbol] = {
       usd_per_oz: row.usd_per_oz,
       inr_per_gram: row.inr_per_gram,
-      inr_per_10g: row.inr_per_gram * 10,
+      inr_per_10g: row.inr_per_10g ?? Math.round(row.inr_per_gram * 1000) / 100,
       updated_at: row.provider_updated_at,
+      retrieved_at: head.captured_at,
       source: row.provider,
-      live: true,
+      live: metalFeed === "LIVE",
+      feed_status: metalFeed,
     };
   }
 
   return snapshot;
 }
 
+/** Build a snapshot from a fresh quote using the configured calendar. */
+export function snapshotFromQuote(env: Env, quote: Quote, opens: Partial<Record<MetalSymbol, number>>, now: Date): Snapshot {
+  return buildSnapshot(quote, opens, now, {
+    holidays: holidaysFor(env),
+    intervalMinutes: num(env.UPDATE_INTERVAL_MINUTES, 10),
+    feedStatus: "LIVE",
+  });
+}

@@ -18,7 +18,7 @@ describe("generateText", () => {
 
     expect(result.outcome).toBe("ai_fallback");
     expect(result.reason).toBe("ai_message_disabled");
-    expect(result.text).toContain("Gold 24K");
+    expect(result.text).toContain("Gold: $3,644.86/oz");
   });
 
   it("falls back when the provider is not supported", async () => {
@@ -32,7 +32,7 @@ describe("generateText", () => {
 
     expect(result.outcome).toBe("ai_fallback");
     expect(result.reason).toContain("provider_not_supported");
-    expect(result.text).toContain("Gold 24K");
+    expect(result.text).toContain("Gold: $3,644.86/oz");
   });
 
   it("falls back when the model is missing", async () => {
@@ -49,7 +49,7 @@ describe("generateText", () => {
   it("rejects commentary that invents a price and sends the template instead", async () => {
     vi.stubGlobal("fetch", async () =>
       new Response(
-        JSON.stringify({ choices: [{ message: { content: "Gold is now ₹9,999.00 per gram." } }] }),
+        JSON.stringify({ choices: [{ message: { content: "Gold is now ₹20,000.00 per gram." } }] }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),
     );
@@ -65,7 +65,7 @@ describe("generateText", () => {
     const result = await generateText(env, snapshot, "periodic_update", "periodic:test");
     expect(result.outcome).toBe("ai_fallback");
     expect(result.reason).toMatch(/unmatched numbers/);
-    expect(result.text).toContain("Gold 24K");
-    expect(result.text).not.toContain("9,999");
+    expect(result.text).toContain("Gold: $3,644.86/oz");
+    expect(result.text).not.toContain("20,000");
   });
 });

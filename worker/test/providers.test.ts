@@ -1,129 +1,130 @@
 import { describe, expect, it, vi } from "vitest";
 import { fetchQuote } from "../src/providers/gold.js";
 
-const nowIso = () => new Date().toISOString();
+const now = new Date("2026-12-03T04:02:46Z");
+const updatedAt = "2026-12-03T04:02:46Z";
 
-function fakeFetch(goldData: object, silverData: object, usdInrData?: object) {
-  return vi.fn(async (input: RequestInfo | URL) => {
+const xau = { symbol: "XAU", price: 3644.86, updatedAt };
+const xag = { symbol: "XAG", price: 43.23, updatedAt };
+const fx = { symbol: "XAU", price: 341986.99, exchangeRate: 92.6, updatedAt };
+
+function fakeFetch(
+  overrides: { xau?: object | (() => Response); xag?: object; fx?: object } = {},
+) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (url.includes("/silver/latest")) {
-      return new Response(JSON.stringify(silverData), { status: 200 });
-    }
-    if (url.includes("ibja-api.vercel.app/latest")) {
-      return new Response(JSON.stringify(goldData), { status: 200 });
-    }
-    if (url.includes("gold-api.com")) {
-      return new Response(JSON.stringify(usdInrData ?? { price: 337000, exchangeRate: 92.2, updatedAt: nowIso() }), { status: 200 });
-    }
+    const pick = (value: object | (() => Response) | undefined, fallback: object) => {
+      if (typeof value === "function") return value();
+      return new Response(JSON.stringify(value ?? fallback), { status: 200 });
+    };
+    if (url.endsWith("/price/XAU")) return pick(overrides.xau, xau);
+    if (url.endsWith("/price/XAG")) return pick(overrides.xag, xag);
+    if (url.endsWith("/price/XAU/INR")) return pick(overrides.fx, fx);
     return new Response("not found", { status: 404 });
   }) as unknown as typeof fetch;
 }
 
-const ibjaGold = {
-  date: "2026-12-02",
-  lblGold999_AM: "123996",
-  lblGold999_PM: "124933",
-  lblGold995_AM: "123500",
-  lblGold995_PM: "124433",
-  lblGold916_AM: "113580",
-  lblGold916_PM: "114439",
-  lblGold750_AM: "92997",
-  lblGold750_PM: "93700",
-  lblGold585_AM: "72538",
-  lblGold585_PM: "73086",
-};
+describe("fetchQuote (gold-api.com)", () => {
+  it("converts international spot to INR per gram and per 10g", async () => {
+    const quote = await fetchQuote(fakeFetch() as typeof fetch, 180, 300, 10_000, now);
 
-const ibjaSilver = {
-  date: "2026-12-02",
-  lblSilver999_AM: "150271",
-  lblSilver999_PM: "152062",
-};
-
-describe("fetchQuote (IBJA-API)", () => {
-  it("returns IBJA rates per 10 grams for gold and silver", async () => {
-    const quote = await fetchQuote(fakeFetch(ibjaGold, ibjaSilver));
-    // Gold 999 PM rate is 124933 per 10g
-    expect(quote.metals.XAU.inr_per_10g).toBe(124933);
-    expect(quote.metals.XAU.inr_per_gram).toBeCloseTo(12493.3, 1);
-    // Silver 999 PM is 152062 per kg, so 1520.62 per 10g
-    expect(quote.metals.XAG.inr_per_10g).toBeCloseTo(1520.62, 2);
-    expect(quote.metals.XAG.inr_per_gram).toBeCloseTo(152.062, 2);
-    expect(quote.provider).toBe("IBJA");
-    expect(quote.metals.XAU.source).toBe("IBJA");
-    expect(quote.metals.XAG.source).toBe("IBJA");
+    expect(quote.provider).toBe("gold-api.com");
+    expect(quote.metals.XAU.usd_per_oz).toBeCloseTo(3644.86, 2);
+    expect(quote.metals.XAG.usd_per_oz).toBeCloseTo(43.23, 2);
+    expect(quote.metals.XAU.inr_per_gram).toBe(10851.33);
+    expect(quote.metals.XAU.inr_per_10g).toBe(108513.28);
+    expect(quote.metals.XAG.inr_per_gram).toBe(128.7);
+    // Decimal arithmetic: 128.702589... per gram -> 1287.03 per 10g.
+    expect(quote.metals.XAG.inr_per_10g).toBe(1287.03);
+    expect(quote.fx).toBe(92.6);
+    expect(quote.fx_provider).toBe("gold-api.com");
+    expect(quote.metals.XAU.source).toBe("gold-api.com");
   });
 
-  it("derives USD per ounce from INR rates and USD/INR", async () => {
-    const quote = await fetchQuote(fakeFetch(ibjaGold, ibjaSilver, { price: 337000, exchangeRate: 92.2 }));
-    // Gold: 124933 per 10g = 12493.3 per g, * 31.1035 / 92.2
-    const expectedUsdPerOz = (124933 / 10) * 31.1035 / 92.2;
-    expect(quote.metals.XAU.usd_per_oz).toBeCloseTo(expectedUsdPerOz, 2);
-    // Verify USD/INR is correctly used
-    expect(quote.fx).toBe(92.2);
+  it("keeps source observation and retrieval times separate", async () => {
+    const quote = await fetchQuote(fakeFetch() as typeof fetch, 180, 300, 10_000, now);
+    expect(quote.metals.XAU.updated_at).toBe("2026-12-03T04:02:46.000Z");
+    expect(quote.metals.XAU.retrieved_at).toBe("2026-12-03T04:02:46.000Z");
+    expect(quote.captured_at).toBe("2026-12-03T04:02:46.000Z");
+    expect(quote.fx_observed_at).toBe("2026-12-03T04:02:46.000Z");
   });
 
-  it("uses PM rate for gold when available", async () => {
-    const quote = await fetchQuote(fakeFetch(ibjaGold, ibjaSilver));
-    // PM rate (124933) should be used, not AM rate (123996)
-    expect(quote.metals.XAU.inr_per_10g).toBe(124933);
+  it("rejects a non-positive or non-numeric price", async () => {
+    await expect(
+      fetchQuote(fakeFetch({ xau: { ...xau, price: 0 } }) as typeof fetch, 180, 300, 10_000, now),
+    ).rejects.toThrow("gold_api_invalid_price");
+    await expect(
+      fetchQuote(fakeFetch({ xag: { ...xag, price: "43.23" } }) as typeof fetch, 180, 300, 10_000, now),
+    ).rejects.toThrow("gold_api_invalid_price");
   });
 
-  it("rejects when IBJA gold response is missing date", async () => {
-    const badData = { ...ibjaGold, date: "" };
-    await expect(fetchQuote(fakeFetch(badData, ibjaSilver))).rejects.toThrow("ibja_missing_date");
+  it("rejects an unparseable or future timestamp", async () => {
+    await expect(
+      fetchQuote(fakeFetch({ xau: { ...xau, updatedAt: "not-a-date" } }) as typeof fetch, 180, 300, 10_000, now),
+    ).rejects.toThrow("gold_api_invalid_timestamp");
+    await expect(
+      fetchQuote(fakeFetch({ xau: { ...xau, updatedAt: "2026-12-03T05:00:00Z" } }) as typeof fetch, 180, 300, 10_000, now),
+    ).rejects.toThrow("gold_api_future_timestamp");
   });
 
-  it("rejects when IBJA gold response is missing gold rates", async () => {
-    const badData = { ...ibjaGold, lblGold999_AM: "", lblGold999_PM: "" };
-    await expect(fetchQuote(fakeFetch(badData, ibjaSilver))).rejects.toThrow("ibja_missing_gold_rates");
+  it("rejects a 200 response whose quote is too old to be live", async () => {
+    await expect(
+      fetchQuote(
+        fakeFetch({ xau: { ...xau, updatedAt: "2026-12-03T03:50:00Z" } }) as typeof fetch,
+        180,
+        300,
+        10_000,
+        now,
+      ),
+    ).rejects.toThrow(/gold_api_xau_stale_\d+s/);
   });
 
-  it("rejects when IBJA silver response is missing rates", async () => {
-    const badData = { ...ibjaSilver, lblSilver999_AM: "", lblSilver999_PM: "" };
-    await expect(fetchQuote(fakeFetch(ibjaGold, badData))).rejects.toThrow("ibja_silver_missing_rates");
+  it("refuses to publish INR values on a stale FX rate", async () => {
+    await expect(
+      fetchQuote(
+        fakeFetch({ fx: { ...fx, updatedAt: "2026-12-03T03:50:00Z" } }) as typeof fetch,
+        180,
+        300,
+        10_000,
+        now,
+      ),
+    ).rejects.toThrow(/gold_api_fx_stale_\d+s/);
   });
 
-  it("surfaces an HTTP failure from IBJA gold", async () => {
-    const failing = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes("/silver/latest")) {
-        return new Response(JSON.stringify(ibjaSilver), { status: 200 });
-      }
-      return new Response("nope", { status: 502 });
-    }) as unknown as typeof fetch;
-    await expect(fetchQuote(failing)).rejects.toThrow("ibja_gold_http_502");
+  it("surfaces an HTTP failure instead of guessing a price", async () => {
+    const failing = fakeFetch({
+      xag: () => new Response("upstream error", { status: 502 }),
+    });
+    await expect(
+      fetchQuote(failing as typeof fetch, 180, 300, 10_000, now),
+    ).rejects.toThrow("gold_api_http_502");
   });
 
-  it("surfaces an HTTP failure from IBJA silver", async () => {
-    const failing = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes("/silver/latest")) {
-        return new Response("nope", { status: 502 });
-      }
-      if (url.includes("ibja-api.vercel.app/latest")) {
-        return new Response(JSON.stringify(ibjaGold), { status: 200 });
-      }
-      return new Response("not found", { status: 404 });
-    }) as unknown as typeof fetch;
-    await expect(fetchQuote(failing)).rejects.toThrow("ibja_silver_http_502");
+  it("times out a hanging request", async () => {
+    const hanging = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          });
+        }),
+    ) as unknown as typeof fetch;
+
+    await expect(fetchQuote(hanging, 180, 300, 20, now)).rejects.toThrow("gold_api_timeout");
   });
 
-  it("falls back to default USD/INR when gold-api.com fails", async () => {
-    const failingFetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes("ibja-api.vercel.app/latest")) {
-        return new Response(JSON.stringify(ibjaGold), { status: 200 });
-      }
-      if (url.includes("/silver/latest")) {
-        return new Response(JSON.stringify(ibjaSilver), { status: 200 });
-      }
-      if (url.includes("gold-api.com")) {
-        return new Response("error", { status: 502 });
-      }
-      return new Response("not found", { status: 404 });
-    }) as unknown as typeof fetch;
-    const quote = await fetchQuote(failingFetch);
-    // Should use fallback 92.97
-    expect(quote.fx).toBe(92.97);
+  it("recovers on the next successful read", async () => {
+    let failing = true;
+    const flaky = fakeFetch({
+      xau: () =>
+        failing
+          ? new Response("boom", { status: 500 })
+          : new Response(JSON.stringify(xau), { status: 200 }),
+    }) as typeof fetch;
+
+    await expect(fetchQuote(flaky, 180, 300, 10_000, now)).rejects.toThrow("gold_api_http_500");
+    failing = false;
+    const quote = await fetchQuote(flaky, 180, 300, 10_000, now);
+    expect(quote.metals.XAU.inr_per_gram).toBe(10851.33);
   });
 });

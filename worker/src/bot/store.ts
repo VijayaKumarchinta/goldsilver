@@ -3,8 +3,9 @@
 
 import { all, first, run } from "../db.js";
 import type { Env } from "../env.js";
+import { normalizeMetals, type MetalName } from "../metals.js";
 
-export type MetalName = "gold" | "silver";
+export type { MetalName } from "../metals.js";
 
 export interface Subscription {
   chat_id: number;
@@ -62,12 +63,11 @@ export async function getSubscription(env: Env, chatId: number): Promise<Subscri
   return { ...row, metals: parseMetals(row.metals) };
 }
 
-function parseMetals(value: string): string[] {
+function parseMetals(value: string): MetalName[] {
   try {
-    const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed.filter((m) => typeof m === "string") : [];
+    return normalizeMetals(JSON.parse(value));
   } catch {
-    return [];
+    return normalizeMetals([]);
   }
 }
 
@@ -90,7 +90,7 @@ export async function upsertSubscription(
        enabled = excluded.enabled,
        updated_at = excluded.updated_at`,
     chatId,
-    JSON.stringify(metals),
+    JSON.stringify(normalizeMetals(metals)),
     cadence,
     alertZ,
     enabled,

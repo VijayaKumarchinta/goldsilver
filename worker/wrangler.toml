@@ -27,7 +27,15 @@ migrations_dir = "migrations"
 ALLOWED_ORIGIN = "https://goldbot-dashboard-dep.pages.dev"
 UPDATE_INTERVAL_MINUTES = "10"
 CHART_SNAPSHOT_MINUTES = "5"
-FEED_STALE_SECONDS = "300"
+# gold-api.com refreshes about every 30 seconds. Workers cron has a one-minute
+# minimum, which is the effective poll rate; the feed is still only "LIVE"
+# while the source quote is this fresh.
+MARKET_DATA_STALE_SECONDS = "180"
+FX_STALE_SECONDS = "300"
+# 0 means "send when any price changed".
+MIN_PRICE_CHANGE_PERCENT = "0"
+# New York holiday dates, overriding the built-in list when set.
+# MARKET_HOLIDAYS = "2026-12-25,2027-01-01"
 # Cap per tick: every D1 statement and every fetch counts toward the free
 # 50-subrequests-per-invocation budget, so the sweep sends a bounded batch.
 SWEEP_LIMIT = "12"

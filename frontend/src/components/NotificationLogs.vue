@@ -14,10 +14,9 @@ const sharedDestination = computed(() => {
 })
 
 function pillClass(status) {
-  if (status === 'sent') return 'pill sent'
-  if (status === 'failed') return 'pill failed'
-  if (status === 'sending') return 'pill sending'
-  if (status === 'delivered') return 'pill sent'
+  if (status === 'sent' || status === 'delivered') return 'pill sent'
+  if (status === 'failed' || status === 'dead') return 'pill failed'
+  if (status === 'sending' || status === 'retry') return 'pill sending'
   return 'pill'
 }
 
@@ -33,6 +32,8 @@ function eventLabel(eventType) {
     hourly: 'Price update',
     market_open: 'Market open',
     market_close: 'Market close',
+    market_closed: 'Market closed',
+    alert: 'Price alert',
     weekly_close: 'Weekly close',
   }
   return labels[eventType] || eventType || 'Notification'
