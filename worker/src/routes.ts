@@ -134,9 +134,17 @@ async function logs(env: Env, request: Request): Promise<Response> {
     } else if (row.attempts > 1) {
       note = `${row.attempts - 1} retry`;
     }
+    // The job payload records what was actually queued for this subscriber.
+    // The subscription row is only a fallback: it can still hold a legacy
+    // empty selection that delivery normalized at enqueue time.
     let metals: string[] = [];
     try {
-      metals = row.metals ? JSON.parse(row.metals) : [];
+      const queued = row.payload ? (JSON.parse(row.payload) as { metals?: unknown }).metals : null;
+      metals = Array.isArray(queued)
+        ? queued.filter((metal): metal is string => typeof metal === "string")
+        : row.metals
+          ? JSON.parse(row.metals)
+          : [];
     } catch {
       metals = [];
     }

@@ -258,6 +258,7 @@ export async function recentJobs(env: Env, limit = 50) {
     created_at: string;
     updated_at: string;
     sent_at: string | null;
+    payload: string;
     username: string | null;
     chat_type: string;
     chat_id: number;
@@ -267,7 +268,7 @@ export async function recentJobs(env: Env, limit = 50) {
   }>(
     env.DB,
     `SELECT j.id, j.kind, j.status, j.attempts, j.last_error,
-            j.created_at, j.updated_at, j.sent_at,
+            j.created_at, j.updated_at, j.sent_at, j.payload,
             c.username, c.chat_type, c.chat_id,
             s.metals, s.cadence, s.enabled
        FROM jobs j
