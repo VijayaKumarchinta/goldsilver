@@ -317,17 +317,10 @@ function onRangeChange(range) {
         <div class="strip-item">
           <span>USD / INR</span>
           <strong>{{ usdInr }}</strong>
-          <small>{{ fxProvider }} · {{ fxFreshness }}</small>
-          <small>Updated {{ formatDateTime(prices?.fx?.observed_at) }}</small>
         </div>
         <div class="strip-item">
           <span>International spot</span>
           <strong class="spot-status">{{ spotLabel }}<template v-if="spotReason"> ({{ spotReason }})</template></strong>
-          <small>{{ nextLabel }}</small>
-        </div>
-        <div class="strip-item">
-          <span>Last saved reading</span>
-          <strong>{{ latestSavedQuote?.label || 'No saved history yet' }}</strong>
         </div>
       </section>
 
@@ -351,13 +344,12 @@ function onRangeChange(range) {
             <span class="quote-detail-label">Per g</span>
             <span v-if="gold">{{ spotPricePerGram(gold) }}</span>
             <span class="quote-detail-sep">·</span>
-            <span class="quote-detail-tax" v-if="gold">{{ spotPrice10g(gold) }} / 10 g</span>
             <span class="quote-detail-taxsep">·</span>
             <span class="quote-detail-tax" v-if="gold">{{ spotPriceExTax(gold) }} incl. tax</span>
           </div>
           <div class="quote-source">
             <span>{{ gold?.source || 'gold-api.com' }}</span>
-            <span>Updated {{ formatDateTime(gold?.observed_at || gold?.updated_at) }}</span>
+
           </div>
           <div class="quote-change" :class="changeClass(gold)">
             <span>Change today</span>
@@ -384,13 +376,11 @@ function onRangeChange(range) {
             <span class="quote-detail-label">Per g</span>
             <span v-if="silver">{{ spotPricePerGram(silver) }}</span>
             <span class="quote-detail-sep">·</span>
-            <span class="quote-detail-tax" v-if="silver">{{ spotPrice10g(silver) }} / 10 g</span>
             <span class="quote-detail-taxsep">·</span>
             <span class="quote-detail-tax" v-if="silver">{{ spotPriceExTax(silver) }} incl. tax</span>
           </div>
           <div class="quote-source">
             <span>{{ silver?.source || 'gold-api.com' }}</span>
-            <span>Updated {{ formatDateTime(silver?.observed_at || silver?.updated_at) }}</span>
           </div>
           <div class="quote-change" :class="changeClass(silver)">
             <span>Change today</span>
