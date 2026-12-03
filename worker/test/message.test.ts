@@ -4,6 +4,10 @@ import { messageSafe } from "../src/market/snapshot.js";
 import { closedSnapshot, snapshot } from "./fixtures.js";
 
 const OPEN_MESSAGE = `GOLD & SILVER MARKET UPDATE
+
+MARKET STATUS
+International Spot: OPEN
+
 Date: 02 Dec 2026
 Time: 10:40 AM IST
 
@@ -28,17 +32,15 @@ INR/10g: ₹1,524.48
 CURRENCY
 USD/INR: 92.6000
 
-MARKET STATUS
-International Spot: OPEN
-Gold Feed: LIVE
-Silver Feed: LIVE
-
+Next update: 10:50 AM IST
 Last updated: 10:40 AM IST
 
 Note:
 INR values are converted
 international spot equivalents.
-Indian duties, GST and local premiums
+India prices include 18.45% import
+duty and GST on the spot value.
+Making charges and local premiums
 are excluded.`;
 
 describe("formatPriceMessage (open market)", () => {
@@ -49,7 +51,8 @@ describe("formatPriceMessage (open market)", () => {
     expect(text).toContain("INR/10g: ₹1,28,533.98");
     expect(text).toContain("INR/gram: ₹152.45");
     expect(text).toContain("INR/10g: ₹1,524.48");
-    expect(text).toContain("Indian duties, GST and local premiums are excluded.");
+    expect(text).toContain("India prices include 18.45% import\nduty and GST on the spot value.");
+    expect(text).toContain("Making charges and local premiums\nare excluded.");
   });
 
   it("sends literal text with no markup or escape characters", () => {
@@ -65,16 +68,14 @@ describe("formatPriceMessage (open market)", () => {
     const gold = formatPriceMessage(snapshot, "periodic_update", { metals: ["gold"] });
     expect(gold.startsWith("GOLD MARKET UPDATE\n")).toBe(true);
     expect(gold).toContain("INTERNATIONAL GOLD");
-    expect(gold).toContain("Gold Feed: LIVE");
-    expect(gold).not.toContain("SILVER");
-    expect(gold).not.toContain("Silver Feed");
+    expect(gold).not.toContain("INTERNATIONAL SILVER");
+    expect(gold).not.toContain("INR/gram: ₹152.45");
 
     const silver = formatPriceMessage(snapshot, "periodic_update", { metals: ["silver"] });
     expect(silver.startsWith("SILVER MARKET UPDATE\n")).toBe(true);
     expect(silver).toContain("INTERNATIONAL SILVER");
-    expect(silver).toContain("Silver Feed: LIVE");
     expect(silver).not.toContain("INTERNATIONAL GOLD");
-    expect(silver).not.toContain("Gold Feed");
+    expect(silver).not.toContain("INR/gram: ₹10,851.33");
   });
 
   it("defaults an empty selection to both metals", () => {
@@ -88,8 +89,9 @@ describe("formatPriceMessage (closed market)", () => {
   it("shows the reason and the next open", () => {
     const text = formatPriceMessage(closedSnapshot, "market_closed");
     expect(text).toContain("International Spot: CLOSED (weekend)");
+    // While closed the next scheduled check is the first one after the next open.
+    expect(text).toContain("Next update: 04:30 AM IST");
     expect(text).toContain("Next open: Mon 07 Dec, 04:30 AM IST");
-    expect(text).not.toContain("Next update");
   });
 
   it("labels the daily break and shows its end as the next open", () => {
@@ -99,7 +101,7 @@ describe("formatPriceMessage (closed market)", () => {
     };
     const text = formatPriceMessage(breaking, "market_closed");
     expect(text).toContain("International Spot: BREAK (break)");
-    expect(text).toContain("Next open:");
+    expect(text).toContain("Next open: Mon 07 Dec, 04:30 AM IST");
   });
 
   it("omits the reason when the calendar has none", () => {

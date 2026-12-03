@@ -71,6 +71,7 @@ function metalSection(
   ];
 }
 
+/** Spot and landed sections for one metal, for a periodic message. */
 export function formatPriceMessage(
   snapshot: Snapshot,
   _kind: string,
@@ -93,51 +94,34 @@ export function formatPriceMessage(
     .filter((value) => Number.isFinite(value));
   const lastUpdated = observed.length ? new Date(Math.max(...observed)).toISOString() : snapshot.captured_at;
 
+  // One blank line between the metal sections, none where a section is skipped.
+  const sections: string[] = [];
+  if (metals.includes("gold")) {
+    sections.push(metalSection("GOLD", gold.usd_per_oz, gold.inr_per_gram, gold.inr_per_10g, gold.tax_inr_per_gram, gold.tax_inr_per_10g).join("\n"));
+  }
+  if (metals.includes("silver")) {
+    sections.push(metalSection("SILVER", silver.usd_per_oz, silver.inr_per_gram, silver.inr_per_10g, silver.tax_inr_per_gram, silver.tax_inr_per_10g).join("\n"));
+  }
+
   const lines: string[] = [
     title(metals),
+    "",
+    "MARKET STATUS",
+    `International Spot: ${spot}`,
+    "",
     `Date: ${formatIstDate(snapshot.captured_at)}`,
     `Time: ${formatIstTime(snapshot.captured_at)}`,
     "",
   ];
-
-  if (metals.includes("gold")) {
-    lines.push(
-      ...metalSection(
-        "GOLD",
-        gold.usd_per_oz,
-        gold.inr_per_gram,
-        gold.inr_per_10g,
-        gold.tax_inr_per_gram,
-        gold.tax_inr_per_10g,
-      ),
-    );
-  }
-  if (metals.includes("silver")) {
-    lines.push(
-      ...metalSection(
-        "SILVER",
-        silver.usd_per_oz,
-        silver.inr_per_gram,
-        silver.inr_per_10g,
-        silver.tax_inr_per_gram,
-        silver.tax_inr_per_10g,
-      ),
-    );
-  }
-
+  // Each section ends in a blank line, so one blank line separates sections.
+  lines.push(...sections);
   lines.push("CURRENCY", `USD/INR: ${snapshot.fx.USD_INR.toFixed(4)}`, "");
-
-  lines.push("MARKET STATUS", `International Spot: ${spot}`);
-  if (metals.includes("gold")) lines.push(`Gold Feed: ${gold.feed_status}`);
-  if (metals.includes("silver")) lines.push(`Silver Feed: ${silver.feed_status}`);
+  lines.push(`Next update: ${formatIstTime(snapshot.market.next_update_at)}`);
   if (!open && snapshot.market.next_open_at) {
     lines.push(`Next open: ${formatIstWeekday(snapshot.market.next_open_at)}`);
   }
-  lines.push("");
-
-  const taxPercent = metals.includes("gold") ? gold.tax_percent : silver.tax_percent;
   lines.push(`Last updated: ${formatIstTime(lastUpdated)}`, "");
-  lines.push(note(taxPercent).join("\n"));
+  lines.push(note(gold.tax_percent).join("\n"));
   return lines.join("\n");
 }
 
