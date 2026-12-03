@@ -196,20 +196,14 @@ function spotPrice(quote) {
   if (!quote) return null
   const perGram = toNumber(quote.inr_per_gram)
   if (perGram == null) return null
-  return money(perGram * 10 * TAX_MULTIPLIER, 2)
+  return money(perGram * 10, 2)
 }
 
 function spotPriceExTax(quote) {
   if (!quote) return null
   const perGram = toNumber(quote.inr_per_gram)
   if (perGram == null) return null
-  return money(perGram * 10, 2)
-}
-
-function spotPriceUsd(quote) {
-  if (!quote) return null
-  const usd = toNumber(quote.usd_oz)
-  return usd == null ? null : `$${usd.toFixed(2)}/oz`
+  return money(perGram * 10 * TAX_MULTIPLIER, 2)
 }
 
 function changePercent(quote) {
@@ -335,7 +329,7 @@ function onRangeChange(range) {
           <div class="quote-heading">
             <div>
               <span class="quote-symbol">SPOT</span>
-              <h2>Gold * per 10 g</h2>
+              <h2>Gold</h2>
               <p class="quote-hint">Indian spot price for a full 10 g bar, including import duty and GST.</p>
             </div>
             <span class="quote-state" :class="{ stale: gold?.feed_status !== 'LIVE' }">
@@ -348,9 +342,7 @@ function onRangeChange(range) {
           </p>
           <div class="quote-details">
             <span class="quote-detail-label">Per 10 g</span>
-            <span v-if="gold">{{ spotPriceExTax(gold) }} / 10 g (excl. tax)</span>
-            <span class="quote-detail-sep">·</span>
-            <span class="quote-detail-usd">{{ spotPriceUsd(gold) }}</span>
+            <span v-if="gold">{{ spotPriceExTax(gold) }} incl. tax</span>
           </div>
           <div class="quote-source">
             <span>{{ gold?.source || 'gold-api.com' }}</span>
@@ -366,7 +358,7 @@ function onRangeChange(range) {
           <div class="quote-heading">
             <div>
               <span class="quote-symbol">SPOT</span>
-              <h2>Silver * per 10 g</h2>
+              <h2>Silver</h2>
               <p class="quote-hint">Indian spot price for a full 10 g bar, including import duty and GST.</p>
             </div>
             <span class="quote-state" :class="{ stale: silver?.feed_status !== 'LIVE' }">
@@ -379,9 +371,7 @@ function onRangeChange(range) {
           </p>
           <div class="quote-details">
             <span class="quote-detail-label">Per 10 g</span>
-            <span v-if="silver">{{ spotPriceExTax(silver) }} / 10 g (excl. tax)</span>
-            <span class="quote-detail-sep">·</span>
-            <span class="quote-detail-usd">{{ spotPriceUsd(silver) }}</span>
+            <span v-if="silver">{{ spotPriceExTax(silver) }} incl. tax</span>
           </div>
           <div class="quote-source">
             <span>{{ silver?.source || 'gold-api.com' }}</span>
@@ -669,8 +659,6 @@ function onRangeChange(range) {
 
 .quote-details { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-height: 18px; color: var(--ink-2); font-size: 12px; }
 .quote-details .quote-detail-label { color: var(--mute); font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; }
-.quote-detail-sep { color: var(--line); }
-.quote-detail-usd { color: var(--mute); margin-left: auto; white-space: nowrap; }
 .quote-source { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin: 8px 0 4px; color: var(--mute); font-size: 10.5px; }
 .quote-change { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; margin-top: auto; padding-top: 11px; border-top: 1px solid var(--line); font-size: 11px; }
 .quote-change span { color: var(--mute); }
