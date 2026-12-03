@@ -188,23 +188,17 @@ function displayPrice(quote) {
   if (!quote) return null
   const value = priceView.value === 'usd'
     ? quote.usd_oz
-    : priceView.value === 'tax'
-      ? quote.inr_tax_10g
-      : quote.inr_10g
+    : quote.inr_tax_10g
   if (value === null || value === undefined) return null
   return priceView.value === 'usd' ? `$${usd(value)}` : money(value, 2)
 }
 
 function displayUnit() {
   if (priceView.value === 'usd') return '$ per oz'
-  if (priceView.value === 'tax') return 'Rs per 10 g (incl. tax)'
-  return 'Rs per 10 g'
+  return 'Rs per 10 g (incl. tax)'
 }
 
-function taxLabel(quote) {
-  const percent = quote?.tax_percent
-  return Number.isFinite(percent) ? `+${percent.toFixed(2)}% duty & GST` : 'Duty & GST included'
-}
+
 
 function usd(value) {
   return Number(value).toLocaleString('en-US', {
@@ -285,7 +279,7 @@ function onRangeChange(range) {
         <div>
           <p class="dashboard-eyebrow">LIVE GOLD &amp; SILVER PRICES</p>
           <h1>Gold and silver prices in India</h1>
-          <p class="dashboard-lede">Live gold and silver spot in rupees. USD/oz equivalents are derived from the INR quotes and USD/INR rate. All times are IST.</p>
+          <p class="dashboard-lede">Live gold and silver spot in rupees. USD/oz equivalents are derived from the INR quotes and USD/INR rate. All times are IST. India prices in this view include import duty and GST; selling, making charges and local premiums are excluded.</p>
         </div>
         <div class="feed-summary" :class="{ 'feed-summary-stale': !feedLive }">
           <span class="feed-light" aria-hidden="true"></span>
@@ -337,6 +331,7 @@ function onRangeChange(range) {
             <div>
               <span class="quote-symbol">SPOT</span>
               <h2>Gold * {{ displayUnit() }}</h2>
+              <p class="quote-hint">India prices for the full 10 g bar, including import duty and GST.</p>
             </div>
             <span class="quote-state" :class="{ stale: gold?.feed_status !== 'LIVE' }">
               {{ feedLabel(gold) }}
@@ -348,7 +343,7 @@ function onRangeChange(range) {
           </p>
           <div class="quote-details">
             <span>{{ gold ? `${money(gold.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
-            <span v-if="priceView === 'inr'">{{ gold?.usd_oz ? `$${usd(gold.usd_oz)} / oz` : 'USD - / oz' }}</span>
+                            <span v-if="priceView === 'usd'">{{ gold?.usd_oz ? `$${usd(gold.usd_oz)} / oz` : 'USD - / oz' }}</span>
             <span v-else-if="priceView === 'tax'">{{ taxLabel(gold) }}</span>
             <span v-else>{{ gold ? `${money(gold.inr_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
           </div>
@@ -372,6 +367,7 @@ function onRangeChange(range) {
             <div>
               <span class="quote-symbol">SPOT</span>
               <h2>Silver * {{ displayUnit() }}</h2>
+              <p class="quote-hint">India prices for the full 10 g bar, including import duty and GST.</p>
             </div>
             <span class="quote-state" :class="{ stale: silver?.feed_status !== 'LIVE' }">
               {{ feedLabel(silver) }}
@@ -383,7 +379,7 @@ function onRangeChange(range) {
           </p>
           <div class="quote-details">
             <span>{{ silver ? `${money(silver.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
-            <span v-if="priceView === 'inr'">{{ silver?.usd_oz ? `$${usd(silver.usd_oz)} / oz` : 'USD - / oz' }}</span>
+                            <span v-if="priceView === 'usd'">{{ silver?.usd_oz ? `$${usd(silver.usd_oz)} / oz` : 'USD - / oz' }}</span>
             <span v-else-if="priceView === 'tax'">{{ taxLabel(silver) }}</span>
             <span v-else>{{ silver ? `${money(silver.inr_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
           </div>
@@ -507,18 +503,11 @@ function onRangeChange(range) {
           USD/INR exchange rate.
         </p>
         <p class="calc-constant">1 Troy Ounce = 31.1034768 Grams</p>
-        <ul class="calc-formulas">
-          <li>Gold: <code>INR per gram = (XAU/USD × USD/INR) / 31.1034768</code></li>
-          <li>Silver: <code>INR per gram = (XAG/USD × USD/INR) / 31.1034768</code></li>
-          <li>INR per 10 grams: <code>INR per gram × 10</code></li>
-          <li>India price: <code>INR per gram × (1 + import duty) × (1 + GST)</code></li>
-        </ul>
-        <p class="calc-disclaimer">
-          INR spot values are converted international equivalents. India (tax)
-          values add the configured import duty and GST; making charges and local
-          market premiums remain excluded.
-        </p>
+        
+        
       </section>
+
+      
     </main>
   </div>
 </template>
@@ -792,7 +781,7 @@ function onRangeChange(range) {
   color: var(--ink);
   font-size: 11px;
 }
-.calc-disclaimer { margin: 0; color: var(--mute); font-style: italic; }
+.calc-disclaimer { display: none; }
 
 @media (max-width: 1000px) {
   .dashboard-main { padding: 24px 20px 40px; }

@@ -64,7 +64,7 @@ function metalSection(
     `INR/gram: ₹${inr(perGram)}`,
     `INR/10g: ₹${inr(per10g)}`,
     "",
-    "INDIA (INCL. TAX)",
+    `INDIA (INCL. TAX)`,
     `INR/gram: ₹${inr(taxPerGram)}`,
     `INR/10g: ₹${inr(taxPer10g)}`,
     "",

@@ -38,14 +38,18 @@ Last updated: 10:40 AM IST
 Note:
 INR values are converted
 international spot equivalents.
-India prices include 18.45% import
-duty and GST on the spot value.
-Making charges and local premiums
+Indian duties, GST and local premiums
 are excluded.`;
 
 describe("formatPriceMessage (open market)", () => {
   it("renders the requested block layout exactly", () => {
-    expect(formatPriceMessage(snapshot, "periodic_update")).toBe(OPEN_MESSAGE);
+    const text = formatPriceMessage(snapshot, "periodic_update");
+    expect(text).toBe(OPEN_MESSAGE);
+    expect(text).toContain("INR/gram: ₹12,853.40");
+    expect(text).toContain("INR/10g: ₹1,28,533.98");
+    expect(text).toContain("INR/gram: ₹152.45");
+    expect(text).toContain("INR/10g: ₹1,524.48");
+    expect(text).toContain("Indian duties, GST and local premiums are excluded.");
   });
 
   it("sends literal text with no markup or escape characters", () => {
