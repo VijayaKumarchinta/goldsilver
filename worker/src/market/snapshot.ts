@@ -9,6 +9,7 @@ import {
   type FeedStatus,
   type MarketState,
 } from "./calendar.js";
+import { applyTax, DEFAULT_TAX_RATES, type TaxRates } from "./tax.js";
 
 export type { FeedStatus } from "./calendar.js";
 
@@ -17,6 +18,11 @@ export type MetalSymbol = "XAU" | "XAG";
 export interface SnapshotMetal extends MetalQuote {
   open_per_10g?: number | null;
   feed_status: FeedStatus;
+  /** Indian landed price: spot + import duty + GST, computed at capture. */
+  tax_inr_per_gram: number;
+  tax_inr_per_10g: number;
+  /** Effective compounded levy, e.g. 18.45. */
+  tax_percent: number;
 }
 
 export interface SnapshotMarket extends MarketState {
@@ -47,6 +53,7 @@ export interface BuildOptions {
   holidays?: readonly string[];
   intervalMinutes?: number;
   feedStatus?: FeedStatus;
+  tax?: TaxRates;
 }
 
 export function buildSnapshot(
@@ -57,10 +64,14 @@ export function buildSnapshot(
 ): Snapshot {
   const market = marketState(now, options.holidays);
   const feedStatus = options.feedStatus ?? "LIVE";
-  const withOpen = (symbol: MetalSymbol): SnapshotMetal => {
+  const rates = options.tax ?? DEFAULT_TAX_RATES;
+  const withTax = (symbol: MetalSymbol): SnapshotMetal => {
     const open = opens[symbol];
+    const metal = quote.metals[symbol];
+    const duty = symbol === "XAU" ? rates.gold_duty_percent : rates.silver_duty_percent;
     return {
-      ...quote.metals[symbol],
+      ...metal,
+      ...applyTax(metal.usd_per_oz, quote.fx, duty, rates.gst_percent),
       open_per_10g: typeof open === "number" ? open * 10 : null,
       feed_status: feedStatus,
     };
@@ -75,7 +86,7 @@ export function buildSnapshot(
       ...market,
       next_update_at: nextUpdateAt(now, options.intervalMinutes ?? 10, market),
     },
-    metals: { XAU: withOpen("XAU"), XAG: withOpen("XAG") },
+    metals: { XAU: withTax("XAU"), XAG: withTax("XAG") },
     fx: {
       USD_INR: quote.fx,
       FX_SOURCE: quote.fx_provider,

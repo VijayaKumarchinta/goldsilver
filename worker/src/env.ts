@@ -24,6 +24,12 @@ export interface Env {
   MIN_PRICE_CHANGE_PERCENT?: string;
   /** Comma-separated New York holiday dates (YYYY-MM-DD), replacing the default list. */
   MARKET_HOLIDAYS?: string;
+
+  /** Indian import duty applied to gold/silver spot, before GST. Default 15. */
+  IMPORT_DUTY_GOLD_PERCENT?: string;
+  IMPORT_DUTY_SILVER_PERCENT?: string;
+  /** GST applied to the duty-paid value. Default 3. */
+  GST_PERCENT?: string;
   SWEEP_LIMIT?: string;
   AI_MESSAGE_ENABLED?: string;
   LLM_PROVIDER?: string;

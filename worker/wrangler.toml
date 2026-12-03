@@ -36,6 +36,11 @@ FX_STALE_SECONDS = "300"
 MIN_PRICE_CHANGE_PERCENT = "0"
 # New York holiday dates, overriding the built-in list when set.
 # MARKET_HOLIDAYS = "2026-12-25,2027-01-01"
+# Indian landed price: 15% import duty (10% BCD + 5% AIDC) and 3% GST, in force
+# from 13 May 2026. GST compounds on the duty-paid value (18.45% effective).
+IMPORT_DUTY_GOLD_PERCENT = "15"
+IMPORT_DUTY_SILVER_PERCENT = "15"
+GST_PERCENT = "3"
 # Cap per tick: every D1 statement and every fetch counts toward the free
 # 50-subrequests-per-invocation budget, so the sweep sends a bounded batch.
 SWEEP_LIMIT = "12"

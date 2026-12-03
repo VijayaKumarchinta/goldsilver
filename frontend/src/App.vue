@@ -186,14 +186,24 @@ const nextSendText = computed(() => {
 
 function displayPrice(quote) {
   if (!quote) return null
-  if (priceView.value === 'usd') {
-    return quote.usd_oz === null || quote.usd_oz === undefined ? null : `$${usd(quote.usd_oz)}`
-  }
-  return quote.inr_10g === null || quote.inr_10g === undefined ? null : money(quote.inr_10g, 2)
+  const value = priceView.value === 'usd'
+    ? quote.usd_oz
+    : priceView.value === 'tax'
+      ? quote.inr_tax_10g
+      : quote.inr_10g
+  if (value === null || value === undefined) return null
+  return priceView.value === 'usd' ? `$${usd(value)}` : money(value, 2)
 }
 
 function displayUnit() {
-  return priceView.value === 'inr' ? 'Rs per 10 g' : '$ per oz'
+  if (priceView.value === 'usd') return '$ per oz'
+  if (priceView.value === 'tax') return 'Rs per 10 g (incl. tax)'
+  return 'Rs per 10 g'
+}
+
+function taxLabel(quote) {
+  const percent = quote?.tax_percent
+  return Number.isFinite(percent) ? `+${percent.toFixed(2)}% duty & GST` : 'Duty & GST included'
 }
 
 function usd(value) {
@@ -339,6 +349,7 @@ function onRangeChange(range) {
           <div class="quote-details">
             <span>{{ gold ? `${money(gold.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
             <span v-if="priceView === 'inr'">{{ gold?.usd_oz ? `$${usd(gold.usd_oz)} / oz` : 'USD - / oz' }}</span>
+            <span v-else-if="priceView === 'tax'">{{ taxLabel(gold) }}</span>
             <span v-else>{{ gold ? `${money(gold.inr_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
           </div>
           <div class="quote-source">
@@ -350,7 +361,8 @@ function onRangeChange(range) {
             <strong>{{ changeLabel(gold) }}</strong>
           </div>
           <div class="quote-view" role="group" aria-label="Gold price display">
-            <button type="button" :aria-pressed="priceView === 'inr'" @click="priceView = 'inr'">INR</button>
+            <button type="button" :aria-pressed="priceView === 'inr'" @click="priceView = 'inr'">INR spot</button>
+            <button type="button" :aria-pressed="priceView === 'tax'" @click="priceView = 'tax'">India (tax)</button>
             <button type="button" :aria-pressed="priceView === 'usd'" @click="priceView = 'usd'">International</button>
           </div>
         </article>
@@ -372,6 +384,7 @@ function onRangeChange(range) {
           <div class="quote-details">
             <span>{{ silver ? `${money(silver.inr_per_gram, 2)} / g` : 'Rs - / g' }}</span>
             <span v-if="priceView === 'inr'">{{ silver?.usd_oz ? `$${usd(silver.usd_oz)} / oz` : 'USD - / oz' }}</span>
+            <span v-else-if="priceView === 'tax'">{{ taxLabel(silver) }}</span>
             <span v-else>{{ silver ? `${money(silver.inr_10g, 2)} / 10 g` : 'Rs - / 10 g' }}</span>
           </div>
           <div class="quote-source">
@@ -383,7 +396,8 @@ function onRangeChange(range) {
             <strong>{{ changeLabel(silver) }}</strong>
           </div>
           <div class="quote-view" role="group" aria-label="Silver price display">
-            <button type="button" :aria-pressed="priceView === 'inr'" @click="priceView = 'inr'">INR</button>
+            <button type="button" :aria-pressed="priceView === 'inr'" @click="priceView = 'inr'">INR spot</button>
+            <button type="button" :aria-pressed="priceView === 'tax'" @click="priceView = 'tax'">India (tax)</button>
             <button type="button" :aria-pressed="priceView === 'usd'" @click="priceView = 'usd'">International</button>
           </div>
         </article>
@@ -497,10 +511,12 @@ function onRangeChange(range) {
           <li>Gold: <code>INR per gram = (XAU/USD × USD/INR) / 31.1034768</code></li>
           <li>Silver: <code>INR per gram = (XAG/USD × USD/INR) / 31.1034768</code></li>
           <li>INR per 10 grams: <code>INR per gram × 10</code></li>
+          <li>India price: <code>INR per gram × (1 + import duty) × (1 + GST)</code></li>
         </ul>
         <p class="calc-disclaimer">
-          These are converted international spot equivalents. They exclude Indian
-          import duties, GST, making charges and local market premiums.
+          INR spot values are converted international equivalents. India (tax)
+          values add the configured import duty and GST; making charges and local
+          market premiums remain excluded.
         </p>
       </section>
     </main>

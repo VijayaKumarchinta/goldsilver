@@ -16,6 +16,7 @@ import { num } from "../env.js";
 import type { Env } from "../env.js";
 import { fetchQuote } from "../providers/gold.js";
 import { marketState, type MarketStatus } from "../market/calendar.js";
+import { taxRates } from "../market/tax.js";
 import { findAlertTargets } from "../market/anomaly.js";
 import { messageSafe, type Snapshot } from "../market/snapshot.js";
 import {
@@ -125,7 +126,11 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
       10_000,
       now,
     );
-    await saveLiveQuote(env.DB, quote, { marketStatus: state.status, feedStatus: "LIVE" });
+    await saveLiveQuote(env.DB, quote, {
+      marketStatus: state.status,
+      feedStatus: "LIVE",
+      tax: taxRates(env),
+    });
     const opens = await todayOpen(env.DB, now);
     snapshot = snapshotFromQuote(env, quote, opens, now);
     result.captured_at = snapshot.captured_at;

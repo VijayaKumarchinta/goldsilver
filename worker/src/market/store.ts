@@ -10,6 +10,7 @@ import type { Env } from "../env.js";
 import type { Quote } from "../providers/gold.js";
 import { istHourInstant } from "../time.js";
 import { marketState, nextUpdateAt, parseHolidays, type FeedStatus } from "./calendar.js";
+import { applyTax, taxRates, type TaxRates } from "./tax.js";
 import {
   buildSnapshot,
   worstFeedStatus,
@@ -26,7 +27,13 @@ interface LiveRow {
   silver_usd_per_oz: number;
   silver_inr_per_gram: number;
   gold_inr_per_10g: number | null;
+  gold_tax_inr_per_gram: number | null;
+  gold_tax_inr_per_10g: number | null;
+  gold_tax_percent: number | null;
   silver_inr_per_10g: number | null;
+  silver_tax_inr_per_gram: number | null;
+  silver_tax_inr_per_10g: number | null;
+  silver_tax_percent: number | null;
   fx_rate: number;
   provider: string;
   last_success_at: string;
@@ -62,25 +69,46 @@ function statusFromAge(
 export async function saveLiveQuote(
   db: D1Database,
   quote: Quote,
-  state: { marketStatus: string; feedStatus: FeedStatus },
+  state: { marketStatus: string; feedStatus: FeedStatus; tax: TaxRates },
 ): Promise<void> {
+  const rates = state.tax;
+  const goldTax = applyTax(
+    quote.metals.XAU.usd_per_oz,
+    quote.fx,
+    rates.gold_duty_percent,
+    rates.gst_percent,
+  );
+  const silverTax = applyTax(
+    quote.metals.XAG.usd_per_oz,
+    quote.fx,
+    rates.silver_duty_percent,
+    rates.gst_percent,
+  );
   await run(
     db,
     `INSERT INTO live_quote
        (id, captured_at, gold_usd_per_oz, gold_inr_per_gram, gold_inr_per_10g,
+        gold_tax_inr_per_gram, gold_tax_inr_per_10g, gold_tax_percent,
         silver_usd_per_oz, silver_inr_per_gram, silver_inr_per_10g,
+        silver_tax_inr_per_gram, silver_tax_inr_per_10g, silver_tax_percent,
         fx_rate, provider, last_success_at,
         fx_provider, fx_observed_at, gold_observed_at, silver_observed_at,
         feed_status, market_status)
-     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (id) DO UPDATE SET
        captured_at = excluded.captured_at,
        gold_usd_per_oz = excluded.gold_usd_per_oz,
        gold_inr_per_gram = excluded.gold_inr_per_gram,
        gold_inr_per_10g = excluded.gold_inr_per_10g,
+       gold_tax_inr_per_gram = excluded.gold_tax_inr_per_gram,
+       gold_tax_inr_per_10g = excluded.gold_tax_inr_per_10g,
+       gold_tax_percent = excluded.gold_tax_percent,
        silver_usd_per_oz = excluded.silver_usd_per_oz,
        silver_inr_per_gram = excluded.silver_inr_per_gram,
        silver_inr_per_10g = excluded.silver_inr_per_10g,
+       silver_tax_inr_per_gram = excluded.silver_tax_inr_per_gram,
+       silver_tax_inr_per_10g = excluded.silver_tax_inr_per_10g,
+       silver_tax_percent = excluded.silver_tax_percent,
        fx_rate = excluded.fx_rate,
        provider = excluded.provider,
        last_success_at = excluded.last_success_at,
@@ -94,9 +122,15 @@ export async function saveLiveQuote(
     quote.metals.XAU.usd_per_oz,
     quote.metals.XAU.inr_per_gram,
     quote.metals.XAU.inr_per_10g,
+    goldTax.tax_inr_per_gram,
+    goldTax.tax_inr_per_10g,
+    goldTax.tax_percent,
     quote.metals.XAG.usd_per_oz,
     quote.metals.XAG.inr_per_gram,
     quote.metals.XAG.inr_per_10g,
+    silverTax.tax_inr_per_gram,
+    silverTax.tax_inr_per_10g,
+    silverTax.tax_percent,
     quote.fx,
     quote.provider,
     new Date().toISOString(),
@@ -184,25 +218,44 @@ export async function latestSnapshot(env: Env, now: Date = new Date()): Promise<
   const xauFeed = statusFromAge(row.gold_observed_at, row.captured_at, now, threshold);
   const xagFeed = statusFromAge(row.silver_observed_at, row.captured_at, now, threshold);
   const feed = worstFeedStatus(xauFeed, xagFeed);
+  const rates = taxRates(env);
 
   const metal = (
     symbol: MetalSymbol,
     usdPerOz: number,
     inrPerGram: number,
     inrPer10g: number | null,
+    stake: {
+      taxGram: number | null;
+      tax10g: number | null;
+      taxPercent: number | null;
+    },
     observedAt: string | null,
     status: FeedStatus,
-  ) => ({
-    usd_per_oz: usdPerOz,
-    inr_per_gram: inrPerGram,
-    inr_per_10g: inrPer10g ?? Math.round(inrPerGram * 1000) / 100,
-    updated_at: observedAt ?? row.captured_at,
-    retrieved_at: row.captured_at,
-    source: `${row.provider} - spot`,
-    live: status === "LIVE",
-    feed_status: status,
-    open_per_10g: opens[symbol] === undefined ? null : opens[symbol]! * 10,
-  });
+  ) => {
+    // Rows written before the tax migration have no stored tax values; derive
+    // them with the configured rates rather than hiding the Indian price.
+    const fallback = applyTax(
+      usdPerOz,
+      row.fx_rate,
+      symbol === "XAU" ? rates.gold_duty_percent : rates.silver_duty_percent,
+      rates.gst_percent,
+    );
+    return {
+      usd_per_oz: usdPerOz,
+      inr_per_gram: inrPerGram,
+      inr_per_10g: inrPer10g ?? Math.round(inrPerGram * 1000) / 100,
+      tax_inr_per_gram: stake.taxGram ?? fallback.tax_inr_per_gram,
+      tax_inr_per_10g: stake.tax10g ?? fallback.tax_inr_per_10g,
+      tax_percent: stake.taxPercent ?? fallback.tax_percent,
+      updated_at: observedAt ?? row.captured_at,
+      retrieved_at: row.captured_at,
+      source: `${row.provider} - spot`,
+      live: status === "LIVE",
+      feed_status: status,
+      open_per_10g: opens[symbol] === undefined ? null : opens[symbol]! * 10,
+    };
+  };
 
   return {
     captured_at: row.captured_at,
@@ -211,8 +264,32 @@ export async function latestSnapshot(env: Env, now: Date = new Date()): Promise<
     market_open: market.status === "OPEN",
     market: { ...market, next_update_at: nextUpdateAt(now, interval, market) },
     metals: {
-      XAU: metal("XAU", row.gold_usd_per_oz, row.gold_inr_per_gram, row.gold_inr_per_10g, row.gold_observed_at, xauFeed),
-      XAG: metal("XAG", row.silver_usd_per_oz, row.silver_inr_per_gram, row.silver_inr_per_10g, row.silver_observed_at, xagFeed),
+      XAU: metal(
+        "XAU",
+        row.gold_usd_per_oz,
+        row.gold_inr_per_gram,
+        row.gold_inr_per_10g,
+        {
+          taxGram: row.gold_tax_inr_per_gram,
+          tax10g: row.gold_tax_inr_per_10g,
+          taxPercent: row.gold_tax_percent,
+        },
+        row.gold_observed_at,
+        xauFeed,
+      ),
+      XAG: metal(
+        "XAG",
+        row.silver_usd_per_oz,
+        row.silver_inr_per_gram,
+        row.silver_inr_per_10g,
+        {
+          taxGram: row.silver_tax_inr_per_gram,
+          tax10g: row.silver_tax_inr_per_10g,
+          taxPercent: row.silver_tax_percent,
+        },
+        row.silver_observed_at,
+        xagFeed,
+      ),
     },
     fx: {
       USD_INR: row.fx_rate,
@@ -359,6 +436,9 @@ export async function loadSnapshot(env: Env, snapshotId: number): Promise<Snapsh
     usd_per_oz: number;
     inr_per_gram: number;
     inr_per_10g: number | null;
+    tax_inr_per_gram: number | null;
+    tax_inr_per_10g: number | null;
+    tax_percent: number | null;
     provider: string;
     provider_updated_at: string;
     feed_status: string | null;
@@ -400,6 +480,9 @@ export async function loadSnapshot(env: Env, snapshotId: number): Promise<Snapsh
       usd_per_oz: row.usd_per_oz,
       inr_per_gram: row.inr_per_gram,
       inr_per_10g: row.inr_per_10g ?? Math.round(row.inr_per_gram * 1000) / 100,
+      tax_inr_per_gram: row.tax_inr_per_gram ?? 0,
+      tax_inr_per_10g: row.tax_inr_per_10g ?? 0,
+      tax_percent: row.tax_percent ?? 0,
       updated_at: row.provider_updated_at,
       retrieved_at: head.captured_at,
       source: row.provider,
@@ -417,5 +500,6 @@ export function snapshotFromQuote(env: Env, quote: Quote, opens: Partial<Record<
     holidays: holidaysFor(env),
     intervalMinutes: num(env.UPDATE_INTERVAL_MINUTES, 10),
     feedStatus: "LIVE",
+    tax: taxRates(env),
   });
 }

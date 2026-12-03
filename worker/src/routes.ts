@@ -35,6 +35,10 @@ function quoteBody(metal: Snapshot["metals"]["XAU"] | undefined) {
     usd_oz: round2(metal.usd_per_oz),
     inr_gram: round2(metal.inr_per_gram),
     inr_10g: round2(metal.inr_per_10g),
+    // Indian landed price: import duty and GST applied on the backend.
+    inr_tax_gram: round2(metal.tax_inr_per_gram),
+    inr_tax_10g: round2(metal.tax_inr_per_10g),
+    tax_percent: metal.tax_percent,
     observed_at: metal.updated_at,
     feed_status: metal.feed_status,
   };

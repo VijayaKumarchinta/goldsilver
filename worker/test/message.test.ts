@@ -12,10 +12,18 @@ USD/oz: $3,644.86
 INR/gram: ₹10,851.33
 INR/10g: ₹1,08,513.28
 
+INDIA (INCL. TAX)
+INR/gram: ₹12,853.40
+INR/10g: ₹1,28,533.98
+
 INTERNATIONAL SILVER
 USD/oz: $43.23
 INR/gram: ₹128.70
 INR/10g: ₹1,287.03
+
+INDIA (INCL. TAX)
+INR/gram: ₹152.45
+INR/10g: ₹1,524.48
 
 CURRENCY
 USD/INR: 92.6000
@@ -28,9 +36,11 @@ Silver Feed: LIVE
 Last updated: 10:40 AM IST
 
 Note:
-INR values represent converted
+INR values are converted
 international spot equivalents.
-Indian duties, GST and local premiums
+India prices include 18.45% import
+duty and GST on the spot value.
+Making charges and local premiums
 are excluded.`;
 
 describe("formatPriceMessage (open market)", () => {
@@ -40,7 +50,9 @@ describe("formatPriceMessage (open market)", () => {
 
   it("sends literal text with no markup or escape characters", () => {
     const text = formatPriceMessage(snapshot, "periodic_update");
-    for (const char of ["\\", "*", "_", "`", "[", "]", "(", ")", "~", ">", "#"]) {
+    // Parentheses are literal plain text now; these characters would mean an
+    // escape or markup leaked into the body.
+    for (const char of ["\\", "*", "_", "`", "[", "]", "~", ">", "<"]) {
       expect(text).not.toContain(char);
     }
   });

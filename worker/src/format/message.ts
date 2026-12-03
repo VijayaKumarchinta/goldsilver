@@ -33,13 +33,17 @@ function title(metals: MetalName[]): string {
   return metals[0] === "gold" ? "GOLD MARKET UPDATE" : "SILVER MARKET UPDATE";
 }
 
-const NOTE = [
-  "Note:",
-  "INR values represent converted",
-  "international spot equivalents.",
-  "Indian duties, GST and local premiums",
-  "are excluded.",
-];
+function note(taxPercent: number): string[] {
+  return [
+    "Note:",
+    "INR values are converted",
+    "international spot equivalents.",
+    `India prices include ${taxPercent.toFixed(2)}% import`,
+    "duty and GST on the spot value.",
+    "Making charges and local premiums",
+    "are excluded.",
+  ];
+}
 
 export interface FormatOptions {
   /** Subscriber's metals. Missing or empty means both. */
@@ -51,12 +55,18 @@ function metalSection(
   usdPerOz: number,
   perGram: number,
   per10g: number,
+  taxPerGram: number,
+  taxPer10g: number,
 ): string[] {
   return [
     `INTERNATIONAL ${name}`,
     `USD/oz: $${usd(usdPerOz)}`,
     `INR/gram: ₹${inr(perGram)}`,
     `INR/10g: ₹${inr(per10g)}`,
+    "",
+    "INDIA (INCL. TAX)",
+    `INR/gram: ₹${inr(taxPerGram)}`,
+    `INR/10g: ₹${inr(taxPer10g)}`,
     "",
   ];
 }
@@ -91,10 +101,28 @@ export function formatPriceMessage(
   ];
 
   if (metals.includes("gold")) {
-    lines.push(...metalSection("GOLD", gold.usd_per_oz, gold.inr_per_gram, gold.inr_per_10g));
+    lines.push(
+      ...metalSection(
+        "GOLD",
+        gold.usd_per_oz,
+        gold.inr_per_gram,
+        gold.inr_per_10g,
+        gold.tax_inr_per_gram,
+        gold.tax_inr_per_10g,
+      ),
+    );
   }
   if (metals.includes("silver")) {
-    lines.push(...metalSection("SILVER", silver.usd_per_oz, silver.inr_per_gram, silver.inr_per_10g));
+    lines.push(
+      ...metalSection(
+        "SILVER",
+        silver.usd_per_oz,
+        silver.inr_per_gram,
+        silver.inr_per_10g,
+        silver.tax_inr_per_gram,
+        silver.tax_inr_per_10g,
+      ),
+    );
   }
 
   lines.push("CURRENCY", `USD/INR: ${snapshot.fx.USD_INR.toFixed(4)}`, "");
@@ -107,8 +135,9 @@ export function formatPriceMessage(
   }
   lines.push("");
 
+  const taxPercent = metals.includes("gold") ? gold.tax_percent : silver.tax_percent;
   lines.push(`Last updated: ${formatIstTime(lastUpdated)}`, "");
-  lines.push(NOTE.join("\n"));
+  lines.push(note(taxPercent).join("\n"));
   return lines.join("\n");
 }
 
@@ -124,13 +153,34 @@ export function formatAlertMessage(
   const lines = [`${title(metals)}`, `Date: ${formatIstDate(snapshot.captured_at)}`, "", reason, ""];
   if (metals.includes("gold") && snapshot.metals.XAU) {
     const gold = snapshot.metals.XAU;
-    lines.push(...metalSection("GOLD", gold.usd_per_oz, gold.inr_per_gram, gold.inr_per_10g));
+    lines.push(
+      ...metalSection(
+        "GOLD",
+        gold.usd_per_oz,
+        gold.inr_per_gram,
+        gold.inr_per_10g,
+        gold.tax_inr_per_gram,
+        gold.tax_inr_per_10g,
+      ),
+    );
   }
   if (metals.includes("silver") && snapshot.metals.XAG) {
     const silver = snapshot.metals.XAG;
-    lines.push(...metalSection("SILVER", silver.usd_per_oz, silver.inr_per_gram, silver.inr_per_10g));
+    lines.push(
+      ...metalSection(
+        "SILVER",
+        silver.usd_per_oz,
+        silver.inr_per_gram,
+        silver.inr_per_10g,
+        silver.tax_inr_per_gram,
+        silver.tax_inr_per_10g,
+      ),
+    );
   }
   lines.push(`Reading time: ${formatIst(snapshot.metals.XAU?.updated_at ?? snapshot.captured_at)}`);
-  lines.push("", NOTE.join("\n"));
+  const taxPercent = metals.includes("gold")
+    ? snapshot.metals.XAU?.tax_percent ?? 0
+    : snapshot.metals.XAG?.tax_percent ?? 0;
+  lines.push("", note(taxPercent).join("\n"));
   return lines.join("\n");
 }
