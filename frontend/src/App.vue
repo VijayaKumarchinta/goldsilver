@@ -382,8 +382,6 @@ function onRangeChange(range) {
           <div class="quote-details">
             <span class="quote-detail-label">Per g</span>
             <span v-if="gold">{{ spotPricePerGram(gold) }}</span>
-            <span class="quote-detail-sep">·</span>
-            <span class="quote-detail-taxsep">·</span>
             <span class="quote-detail-tax" v-if="gold">{{ spotPriceExTax(gold) }} incl. tax</span>
           </div>
           <div class="quote-change" :class="changeClass(gold)">
@@ -410,8 +408,6 @@ function onRangeChange(range) {
           <div class="quote-details">
             <span class="quote-detail-label">Per g</span>
             <span v-if="silver">{{ spotPricePerGram(silver) }}</span>
-            <span class="quote-detail-sep">·</span>
-            <span class="quote-detail-taxsep">·</span>
             <span class="quote-detail-tax" v-if="silver">{{ spotPriceExTax(silver) }} incl. tax</span>
           </div>
           <div class="quote-change" :class="changeClass(silver)">
