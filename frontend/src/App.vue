@@ -213,12 +213,6 @@ function spotBasePerGram(quote) {
   return usd / TROY_OUNCE_GRAMS
 }
 
-// Duty is charged on the converted spot, then GST on the duty-paid value, so
-// the two levies compound: (1 + duty) * (1 + gst) - 1.
-function spotTaxPercent(dutyPercent, gstPercent) {
-  return ((1 + dutyPercent / 100) * (1 + gstPercent / 100) - 1) * 100
-}
-
 function spotTaxedPerGram(quote) {
   const base = spotBasePerGram(quote)
   if (base == null) return null
@@ -524,33 +518,33 @@ function onRangeChange(range) {
       </section>
 
       <section class="calc-section" aria-labelledby="calc-title">
-        <h2 id="calc-title">How These Prices Are Calculated</h2>
+        <h2 id="calc-title">How These Prices Are Worked Out</h2>
         <p>
-          International spot is quoted in USD per troy ounce. Bullion Desk converts it
-          to rupees with the current USD/INR rate, then adds Indian import duty and
-          GST. Duty is charged on the converted spot and GST on the duty-paid value,
-          so the two levies compound rather than simply adding.
+          International spot is quoted in US dollars per troy ounce. Bullion Desk
+          converts it to rupees with the current USD/INR rate, then adds import duty and
+          GST. Duty is charged on the converted price, and GST is charged on the
+          duty-paid price, so they build on each other rather than adding up separately.
         </p>
 
-        <p class="calc-constant">1 Troy Ounce = 31.1034768 Grams</p>
+        <p class="calc-constant">1 troy ounce = 31.1034768 grams</p>
 
-        <ol class="calc-formulas">
-          <li><span v-if="gold">{{ spotQuoteFx(gold) ? spotQuoteFx(gold).toFixed(2) : '—' }}</span> = USD/oz × USD/INR
-          </li>
-          <li>{{ spotBasePerGram(gold) ? spotBasePerGram(gold).toFixed(2) : '—' }} = step 1 ÷ 31.1034768 (INR per gram)
-          </li>
-          <li>{{ spotTaxPercent(DUTY_PERCENT, GST_PERCENT).toFixed(2) }}% = (1 + {{ DUTY_PERCENT }}%) × (1 + {{ GST_PERCENT }}%) − 1, the compounded duty + GST rate
-          </li>
-          <li>{{ spotTaxedPerGram(gold) ? spotTaxedPerGram(gold).toFixed(2) : '—' }} = step 2 × (1 + {{ DUTY_PERCENT }}%) × (1 + {{ GST_PERCENT }}%), the landed price per gram
-          </li>
-          <li>{{ spotTaxed10g(gold) ? spotTaxed10g(gold).toFixed(2) : '—' }} per 10 g, of which {{ spotTaxAmount10g(gold) ? spotTaxAmount10g(gold).toFixed(2) : '—' }} is duty + GST
-          </li>
-        </ol>
+        <p class="calc-example">
+          <template v-if="gold">
+            For gold at <strong>${{ gold.usd_oz }}/oz</strong> with a USD/INR rate of
+            <strong>{{ spotRateFx().toFixed(2) }}</strong>:
+            ${{ gold.usd_oz }} × {{ spotRateFx().toFixed(2) }} =
+            <strong>₹{{ spotQuoteFx(gold).toFixed(2) }}</strong> per troy ounce,
+            or <strong>₹{{ spotBasePerGram(gold).toFixed(2) }}</strong> per gram before tax.
+            After {{ DUTY_PERCENT }}% duty and {{ GST_PERCENT }}% GST that becomes
+            <strong>₹{{ spotTaxedPerGram(gold).toFixed(2) }}</strong> per gram and
+            <strong>₹{{ spotTaxed10g(gold).toFixed(2) }}</strong> per 10 g —
+            ₹{{ spotTaxAmount10g(gold).toFixed(2) }} of that is duty and GST.
+          </template>
+        </p>
 
         <p class="calc-note">
-          Making charges, dealer premiums and local premiums are excluded. The duty and GST
-          rates above are the rates in force for this reading; they are policy inputs and
-          can change.
+          Making charges, dealer premiums and local premiums are not included. The duty
+          and GST rates above are the rates in force for this reading and can change.
         </p>
       </section>
 
@@ -798,6 +792,8 @@ function onRangeChange(range) {
 .calc-section h2 { margin: 0 0 8px; color: var(--ink); font-size: 14px; font-weight: 750; }
 .calc-section p { margin: 0 0 8px; }
 .calc-constant { color: var(--gold); font-weight: 700; }
+.calc-example { margin: 0 0 8px; }
+.calc-note { margin: 8px 0 0; color: var(--mute); font-size: 11.5px; }
 .calc-note { margin: 8px 0 0; color: var(--mute); font-size: 11.5px; }
 .calc-formulas { margin: 0 0 8px; padding-left: 18px; }
 .calc-formulas li { margin: 2px 0; }
