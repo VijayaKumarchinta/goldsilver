@@ -155,15 +155,47 @@ each commit. The suite went from 113 to 170 worker tests plus 5 frontend tests.
 
 - **S7.4 — deleting the orphan chat row and four stale jobs.** This is irreversible and the
   plan requires written sign-off. It was not touched.
-- **Splitting `App.vue`.** It is ~660 lines, but the chart, logs, purity table and header are
-  already separate components. A further split is a large mechanical change whose acceptance
-  ("no visual diff") cannot be checked without looking at the rendered page, so it deserves
-  its own change.
-- **S8.2 — the open §7 decisions.** These need your answers; they are listed below.
+- **Splitting `App.vue` completely.** The worked-example arithmetic and the operator panel were
+  extracted into `utils/spotEstimate.js`, `CalcSection.vue` and `OperatorPanel.vue` (909 → 794
+  lines), with the layout compared before and after screenshots. What remains in `App.vue` is
+  the quote grid and the page shell, which share enough computed state that splitting them
+  further would mean passing a dozen values down for no clear gain.
+- **S8.2 is now closed** — the six §7 decisions are recorded in the next section.
 
-### Still open, needing a decision
+### `PLAN.md` §7 decisions — closed
 
-From `PLAN.md` §7: the 46-hour incident framing; the `/ask` cap (the current limiter is
-in-memory and per isolate); the dashboard credential (implemented as `ADMIN_TOKEN` above);
-the order of the price-targets work (done, but the ordering question stands); the
-`frontend/dist` policy (committed for now); and the IBJA documentation scope.
+All six are decided below. Each is recorded here rather than by rewriting `PLAN.md`, which
+stays as the historical review it was.
+
+**7.1 The 46-hour gap (2026-12-05 00:00 → 2026-12-06 22:50 UTC) — a deploy/cron incident.**
+There is no evidence of a provider outage: the feed recovered on its own and the snapshot
+ledger simply has no rows for the window, which is what a stopped scheduler looks like, not
+what a rejected upstream looks like. Framing it as an incident also matches the fix that is
+still outstanding — the delivery-gap monitor (S0 item 0.1), which would have raised this in
+minutes instead of a day and a half. That monitor is now the highest-value remaining item.
+
+**7.2 `/ask` cap — no durable cap.** `/ask` is keyword routing over stored prices, not a model
+call, so it costs one query and cannot run up a bill. `ASK_DAILY_LIMIT` was inert and has been
+removed (S0). The remaining bound is the in-memory limiter added in S2 (10 per minute per
+chat), documented in the code as best-effort and per isolate. A durable counter would be
+honest but buys nothing here; if `/ask` ever reaches a paid API, that decision reverses.
+
+**7.3 Dashboard credential — reuse `ADMIN_TOKEN`.** It already guarded `/api/admin/stats`, and
+two credentials for one operator surface is a weaker design than one. `POST /api/admin/config`
+(S7.2) uses the same header, an unset token means the endpoint is off rather than open, and
+the dashboard panel keeps the token in the tab without bundling or persisting it. A scoped
+read-only token becomes worth adding only if the dashboard is ever shared more widely.
+
+**7.4 Price targets before the calculator — as recommended, and done that way.** Targets landed
+in S4, the calculator in S5. Targets are the primary buyer use case and reuse the delivery
+ledger, so they were the right first feature; the calculator needed no ledger and no schema,
+which is why it was cheap afterwards.
+
+**7.5 `frontend/dist` — a committed artifact, rebuilt before deploy.** The repository already
+tracked it, the Pages deployment serves it, and un-tracking it would change how the site is
+published. Every frontend change therefore rebuilds `dist` in the same commit, and CI builds it
+so a stale artifact fails a check rather than reaching production.
+
+**7.6 IBJA removal scope — everything, and it is already complete.** The provider file is gone
+(S0), and `README.md` and `worker/README.md` contain no IBJA mention. The only remaining
+references are inside `PLAN.md`, which is the record of the decision, not product copy.
