@@ -189,6 +189,21 @@ function nextOpenAt(now: Date, holidays: Set<string>): Date | null {
   return null;
 }
 
+/** Walk back to the last instant the market was closed; 15-minute granularity
+ *  is enough because every boundary in the calendar is on the hour. */
+function openedSince(now: Date, holidays: Set<string>): Date {
+  const stepMs = 15 * 60_000;
+  let cursor = now.getTime();
+  for (let i = 0; i < (14 * 24 * 4); i += 1) {
+    cursor -= stepMs;
+    if (stateAt(new Date(cursor), holidays).status !== "OPEN") {
+      // `cursor` is the last closed sample; the session began at the next step.
+      return new Date(Math.ceil((cursor + stepMs) / 60_000) * 60_000);
+    }
+  }
+  return new Date(now.getTime() - 14 * 24 * 3600_000);
+}
+
 /** Walk back to the last instant the market was open; 15-minute granularity is
  *  enough because every boundary in the calendar is on the hour. */
 function closedSince(now: Date, holidays: Set<string>): Date {
@@ -225,6 +240,21 @@ export function marketState(
 /** True while the schedule says the market can trade. */
 export function marketOpen(now: Date, holidays: readonly string[] = DEFAULT_HOLIDAYS): boolean {
   return marketState(now, holidays).status === "OPEN";
+}
+
+/**
+ * Start of the current open session in UTC, or null while the market is not
+ * OPEN. Used as the once-per-session slot key for the open notice, so that
+ * notice depends on the calendar rather than on a tick observing the
+transition. Kept out of MarketState so the public snapshot payload is unchanged.
+ */
+export function openSessionStart(
+  now: Date = new Date(),
+  holidays: readonly string[] = DEFAULT_HOLIDAYS,
+): string | null {
+  const set = holidaySet(holidays);
+  if (stateAt(now, set).status !== "OPEN") return null;
+  return openedSince(now, set).toISOString();
 }
 
 /**

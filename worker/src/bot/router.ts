@@ -32,6 +32,49 @@ const CADENCE_LABEL: Record<string, string> = {
   alerts_only: "only on significant moves",
 };
 
+/** What the cadence means in practice, so a user can predict the next message. */
+const CADENCE_DETAIL: Record<string, string> = {
+  "10m": "about every 10 minutes while the market is open, and only when the price has changed",
+  hourly: "about once an hour while the market is open",
+  open_close: "once when the market opens and once when it closes",
+  alerts_only: "only when a price move is unusual",
+};
+
+const SETTINGS_USAGE = "Usage: /settings [gold|silver] [10m|hourly|open_close|alerts_only]";
+const SUBSCRIBE_USAGE = "Usage: /subscribe [gold|silver] [10m|hourly|open_close|alerts_only]";
+/**
+ * Strict argument parse. Unknown tokens are rejected instead of silently
+ * ignored: a typo used to be absorbed into a settings write, which made a
+ * misconfiguration indistinguishable from success.
+ */
+function parseSettingsArgs(text: string): {
+  metals: MetalName[];
+  cadence: string | null;
+  error: string | null;
+} {
+  const args = text.split(/\s+/).slice(1).map((a) => a.toLowerCase()).filter(Boolean);
+  const metals: MetalName[] = [];
+  let cadence: string | null = null;
+  for (const arg of args) {
+    if (arg === "gold" || arg === "silver") {
+      if (!metals.includes(arg)) metals.push(arg);
+    } else if (CADENCES.includes(arg)) {
+      cadence = arg;
+    } else {
+      return { metals, cadence, error: arg };
+    }
+  }
+  return { metals, cadence, error: null };
+}
+
+/** The line that explains when messages actually arrive. */
+function cadenceLines(cadence: string): string[] {
+  return [
+    `Frequency: ${CADENCE_LABEL[cadence] ?? cadence}`,
+    `When: ${CADENCE_DETAIL[cadence] ?? cadence}`,
+  ];
+}
+
 function money(value: number): string {
   return value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
@@ -44,17 +87,6 @@ function mainKeyboard() {
       [{ text: "📖 Help", callback_data: "help" }],
     ],
   };
-}
-
-function metalsFromArgs(args: string[]): MetalName[] {
-  const metals = args.filter((a): a is MetalName => a === "gold" || a === "silver");
-  return metals.length > 0 ? metals : ["gold", "silver"];
-}
-
-function parseSubscriptionArgs(text: string): { metals: MetalName[]; cadence: string | null } {
-  const args = text.split(/\s+/).slice(1).map((a) => a.toLowerCase());
-  const cadence = args.find((a) => CADENCES.includes(a)) ?? null;
-  return { metals: metalsFromArgs(args), cadence };
 }
 
 /** Registering the update id makes a Telegram retry a no-op. */
@@ -132,12 +164,26 @@ export async function handleUpdate(env: Env, update: Record<string, any>): Promi
       return;
     }
     case "/subscribe": {
-      const { metals, cadence } = parseSubscriptionArgs(text);
+      const parsed = parseSettingsArgs(text);
+      if (parsed.error) {
+        await reply(`${SUBSCRIBE_USAGE}\n\n"${parsed.error}" is not a metal or a frequency.`);
+        return;
+      }
       const existing = await getSubscription(env, chatId);
-      const chosenCadence = cadence ?? existing?.cadence ?? "hourly";
+      const metals = parsed.metals.length > 0
+        ? parsed.metals
+        : (existing?.metals as MetalName[] | undefined) ?? ["gold", "silver"];
+      const chosenCadence = parsed.cadence ?? existing?.cadence ?? "hourly";
       await upsertSubscription(env, chatId, metals, chosenCadence);
       await reply(
-        `Subscription updated.\n\nMetals: ${metals.join(", ")}\nFrequency: ${CADENCE_LABEL[chosenCadence] ?? chosenCadence}\n\nUse /settings to change it, or /stop to unsubscribe.`,
+        [
+          "Subscription updated.",
+          "",
+          `Metals: ${metals.join(", ")}`,
+          ...cadenceLines(chosenCadence),
+          "",
+          "Use /settings to change it, or /stop to unsubscribe.",
+        ].join("\n"),
       );
       return;
     }
@@ -158,19 +204,24 @@ export async function handleUpdate(env: Env, update: Record<string, any>): Promi
       return;
     }
     case "/settings": {
-      const args = text.split(/\s+/).slice(1).map((a) => a.toLowerCase());
+      const parsed = parseSettingsArgs(text);
+      if (parsed.error) {
+        await reply(`${SETTINGS_USAGE}\n\n"${parsed.error}" is not a metal or a frequency.`);
+        return;
+      }
+      // No arguments means "show my settings", not "reset them".
+      if (parsed.metals.length === 0 && !parsed.cadence) {
+        await reply(await settingsText(env, chatId), settingsKeyboard());
+        return;
+      }
       const existing = await getSubscription(env, chatId);
-      const metals = args.some((a) => a === "gold" || a === "silver")
-        ? metalsFromArgs(args)
+      const metals = parsed.metals.length > 0
+        ? parsed.metals
         : (existing?.metals as MetalName[] | undefined) ?? ["gold", "silver"];
-      const cadence = args.find((a) => CADENCES.includes(a)) ?? existing?.cadence ?? "hourly";
-      const zArg = args.find((a) => /^\d+(\.\d+)?$/.test(a));
-      const alertZ = zArg ? Number(zArg) : (existing?.alert_z ?? null);
-      await upsertSubscription(env, chatId, metals, cadence, alertZ);
-      await reply(
-        `Your settings\n\nMetals: ${metals.join(", ")}\nFrequency: ${CADENCE_LABEL[cadence] ?? cadence}\nAlert sensitivity: ${alertZ ?? "default"}`,
-        mainKeyboard(),
-      );
+      const cadence = parsed.cadence ?? existing?.cadence ?? "hourly";
+      // alert_z is preserved untouched: alerts are not configurable here yet.
+      await upsertSubscription(env, chatId, metals, cadence, existing?.alert_z ?? null);
+      await reply(await settingsText(env, chatId), mainKeyboard());
       return;
     }
     case "/ask": {
@@ -276,8 +327,16 @@ async function applyToggle(
 async function settingsText(env: Env, chatId: number): Promise<string> {
   const sub: Subscription | null = await getSubscription(env, chatId);
   const metals = sub?.metals?.length ? sub.metals.join(", ") : "none";
-  const cadence = CADENCE_LABEL[sub?.cadence ?? "hourly"] ?? sub?.cadence;
-  return `Your settings\n\nMetals: ${metals}\nFrequency: ${cadence}\nAlert sensitivity: ${sub?.alert_z ?? "default"}`;
+  const cadence = sub?.cadence ?? "hourly";
+  return [
+    "Your settings",
+    "",
+    `Metals: ${metals}`,
+    ...cadenceLines(cadence),
+    "Alerts: not available yet (price targets are still being built).",
+    "",
+    "Change with /settings gold or /settings 10m|hourly|open_close.",
+  ].join("\n");
 }
 
 function settingsKeyboard() {
@@ -326,7 +385,7 @@ function helpText(language: string): string {
     "/start - start the bot and set up a subscription",
     "/subscribe [gold|silver] [10m|hourly|open_close|alerts_only] - choose what you receive",
     "/price - current gold and silver prices",
-    "/settings [gold|silver] [cadence] [z] - change preferences",
+    "/settings [gold|silver] [10m|hourly|open_close|alerts_only] - change preferences (no arguments shows the current ones)",
     "/ask <question> - e.g. /ask gold price today, /ask silver change, /ask gold yesterday",
     "/stop - unsubscribe",
     "/help - this list",

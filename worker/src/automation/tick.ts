@@ -15,7 +15,7 @@
 import { num } from "../env.js";
 import type { Env } from "../env.js";
 import { fetchQuote } from "../providers/gold.js";
-import { marketState, type MarketStatus } from "../market/calendar.js";
+import { marketState, openSessionStart, type MarketStatus } from "../market/calendar.js";
 import { taxRates } from "../market/tax.js";
 import { findAlertTargets } from "../market/anomaly.js";
 import { messageSafe, type Snapshot } from "../market/snapshot.js";
@@ -86,16 +86,9 @@ async function priceChanged(env: Env, snapshot: Snapshot): Promise<boolean> {
   );
 }
 
-async function previousMarketStatus(env: Env): Promise<MarketStatus | null> {
-  const row = await env.DB.prepare(
-    "SELECT market_status FROM live_quote WHERE id = 1",
-  ).first<{ market_status: string | null }>();
-  const value = row?.market_status;
-  return value === "OPEN" || value === "CLOSED" || value === "BREAK" ? value : null;
-}
-
 export async function dataTick(env: Env, now: Date = new Date()): Promise<TickResult> {
-  const state = marketState(now, holidaysFor(env));
+  const holidays = holidaysFor(env);
+  const state = marketState(now, holidays);
   const result: TickResult = {
     status: "ok",
     market_status: state.status,
@@ -104,8 +97,6 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
     queued: 0,
     alerts: 0,
   };
-
-  const before = await previousMarketStatus(env);
 
   let snapshot: Snapshot | null = null;
   try {
@@ -149,8 +140,8 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
     result.archived = true;
   }
 
-  // Scheduled updates need an open market, live feeds, a fresh FX rate (both
-  // enforced by the successful fetch above), a changed price and a free slot.
+  // The 10-minute cadence is gated on a price change: a slot with no movement
+  // produces no jobs for 10m subscribers.
   if (periodicDue && state.status === "OPEN") {
     const changed = await priceChanged(env, snapshot);
     if (changed) {
@@ -163,35 +154,45 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
         result.queued += delivered.queued;
         result.alerts = await fanOutAlerts(env, snapshot, delivered.snapshotId, now);
       }
-
-      if (ist.minute === 0) {
-        const hourlySlot = `periodic:hourly:${slotTime.toISOString()}`;
-        const hourly = await deliver(env, snapshot, now, hourlySlot, "hourly", "periodic");
-        if (hourly) {
-          result.slots.push(hourlySlot);
-          result.queued += hourly.queued;
-        }
-      }
     } else {
       result.unchanged = true;
     }
+
+    // The hourly cadence is its own delivery and must not sit inside the
+    // 10-minute change gate. When it did, an hourly subscriber received nothing
+    // whenever the 10m gate saw a flat price. The key is hour-aligned, so the
+    // slot still fires at most once per hour.
+    if (ist.minute === 0) {
+      const hourTime = new Date(Math.floor(now.getTime() / 3_600_000) * 3_600_000);
+      const hourlySlot = `periodic:hourly:${hourTime.toISOString()}`;
+      const hourly = await deliver(env, snapshot, now, hourlySlot, "hourly", "periodic");
+      if (hourly) {
+        result.slots.push(hourlySlot);
+        result.queued += hourly.queued;
+      }
+    }
   }
 
-  // Exactly one notice per market transition. The closure's start time is the
-  // slot key, so a restart mid-closure cannot repeat it.
-  if (before === "OPEN" && state.status !== "OPEN") {
-    const slotKey = `market_closed:${state.closed_since ?? now.toISOString().slice(0, 13)}`;
+  // Open and close notices are keyed by the calendar boundary, not by whether
+  // the previous tick observed the transition. A skipped tick, a cold start or
+  // a deploy mid-session therefore cannot suppress or repeat the notice, and
+  // the slot key keeps it to one per boundary.
+  if (state.status !== "OPEN" && state.closed_since) {
+    const slotKey = `market_closed:${state.closed_since}`;
     const delivered = await deliver(env, snapshot, now, slotKey, "open_close", "market_closed");
     if (delivered) {
       result.slots.push(slotKey);
       result.queued += delivered.queued;
     }
-  } else if (before !== null && before !== "OPEN" && state.status === "OPEN") {
-    const slotKey = `market_open:${now.toISOString().slice(0, 13)}`;
-    const delivered = await deliver(env, snapshot, now, slotKey, "open_close", "market_open");
-    if (delivered) {
-      result.slots.push(slotKey);
-      result.queued += delivered.queued;
+  } else if (state.status === "OPEN") {
+    const openStart = openSessionStart(now, holidays);
+    if (openStart) {
+      const slotKey = `market_open:${openStart}`;
+      const delivered = await deliver(env, snapshot, now, slotKey, "open_close", "market_open");
+      if (delivered) {
+        result.slots.push(slotKey);
+        result.queued += delivered.queued;
+      }
     }
   }
 
