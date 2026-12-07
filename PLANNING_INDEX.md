@@ -57,6 +57,36 @@ The critical path is: **S0 → S3 → S4 → S6.1 → S6.3 → S8**
 
 Effort estimates are in §13 of `PLAN.md` and are **estimates from item counts, not measurements**.
 
+## Status: S0 complete (verified 2026-12-07)
+
+The stabilisation stage is done and committed. Each item was verified by grep **and** by
+re-running the suites, not by assuming the plan's description was accurate.
+
+| Item | Status | Verified by |
+|---|---|---|
+| 0.4 Remove `providers/ibja.ts` | Done | `grep -ri ibja worker/src` = 0; 113/113 |
+| 0.3 Remove `ASK_DAILY_LIMIT` | Done | 0 refs; 113/113 |
+| 0.7 Drop `pg` deps, fix `jobs.ts` header | Done | 0 refs; 113/113; tsc |
+| 0.5 Rename `useSocket` → `usePricePoller` | Done | 0 refs; build |
+| 0.6 Remove 6 dead `format.js` exports | Done | 5 live exports remain; build |
+
+**Two corrections to the plan found during execution:**
+
+1. `ASK_DAILY_LIMIT` **was** read — it validated the value and then did nothing with it.
+   The plan said "never read"; the accurate statement is "validated but inert". Removed as
+   described, but the reason matters: the env var documented a `/ask` cap that did not exist.
+2. `format.js` was **not** wholly dead. Only `money` is imported (by `App.vue` and
+   `PurityTable.vue`); six other exports were dead. The plan said "delete the file" — wrong.
+   The file stays, with the six dead exports removed.
+3. The "Listens over WebSocket" label and the duplicate `.calc-note` / `.calc-disclaimer`
+   rules were **already gone** before this stage, so 0.5's label part and 0.6's CSS part
+   needed no work. The rename and the export removal were the real work.
+
+No migrations were added and no production data was queried or changed — the worker and
+frontend suites pass from a clean tree.
+
+---
+
 ## What is not covered here
 
 - **The design work.** `FRONTEND_DESIGN.md` is complete and its §9b records a Superdesign draft
