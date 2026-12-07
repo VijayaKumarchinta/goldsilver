@@ -40,6 +40,7 @@ import { newestSnapshotId } from "../market/store.js";
 import { istDateOf, previousIstDate } from "../market/bars.js";
 import { DIGEST_HOUR_IST } from "../config.js";
 import { isPaused } from "../settings.js";
+import { detectDeliveryGap } from "../monitor/gap.js";
 import { disarmTargets, findTriggeredTargets, formatTargetReason } from "../market/targets.js";
 import { istParts } from "../time.js";
 
@@ -74,6 +75,8 @@ export interface TickResult {
   unchanged?: boolean;
   /** Deliveries were held by the operator; nothing was queued. */
   paused?: boolean;
+  /** The delivery-gap monitor raised an alert on this tick. */
+  gap?: boolean;
   feedError?: string;
 }
 
@@ -155,8 +158,8 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
       globalThreshold: Number(env.MIN_PRICE_CHANGE_PERCENT ?? 0),
     };
     const deliverable = await countDeliverable(env, `${interval}m`, gate);
+    const slotTime = new Date(Math.floor(now.getTime() / (interval * 60_000)) * interval * 60_000);
     if (deliverable > 0) {
-      const slotTime = new Date(Math.floor(now.getTime() / (interval * 60_000)) * interval * 60_000);
       const slotKey = `periodic:${interval}m:${slotTime.toISOString()}`;
       const delivered = await deliver(env, snapshot, now, slotKey, `${interval}m`, "periodic", gate);
       if (delivered) {
@@ -166,6 +169,10 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
       }
     } else {
       result.unchanged = true;
+      // Record that this interval was evaluated and deliberately sent nothing.
+      // Without it a flat market is indistinguishable from a broken delivery
+      // path, and the gap monitor below would cry wolf on every quiet day.
+      await claimSlot(env, `unchanged:${interval}m:${slotTime.toISOString()}`, now);
     }
 
     // The hourly cadence is its own delivery and must not sit inside the
@@ -192,6 +199,27 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
   // tick, so it does not depend on the periodic slots either.
   if (!paused && ist.hour === DIGEST_HOUR_IST && ist.minute === 0) {
     result.digest = await fanOutDigest(env, now);
+  }
+
+  // Delivery-gap monitor. It can only report that the loop is running but the
+  // delivery path is not, so it runs on an aligned interval — the same cadence
+  // it judges — rather than on every tick. One alert per incident: the slot key
+  // is the first missing interval, and a later tick in the same outage finds it
+  // already claimed.
+  if (periodicDue && state.status === "OPEN" && !paused) {
+    try {
+      const gap = await detectDeliveryGap(env, now, interval);
+      if (gap.gap && (await claimSlot(env, `gap:${gap.missing[0]}`, now))) {
+        result.gap = true;
+        console.warn(
+          "delivery_gap",
+          JSON.stringify({ missing: gap.missing, interval, at: now.toISOString() }),
+        );
+      }
+    } catch (error) {
+      // A monitor must never be able to break delivery.
+      console.warn("delivery_gap_check_failed", String(error));
+    }
   }
 
   // Open and close notices are keyed by the calendar boundary, not by whether

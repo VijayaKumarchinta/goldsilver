@@ -62,12 +62,18 @@ function normalizeSnapshot(data) {
   }
 }
 
-async function getJson(path, label) {
-  const response = await fetch(apiBase + path)
+async function getJson(path, label, signal) {
+  const response = await fetch(apiBase + path, signal ? { signal } : undefined)
   if (!response.ok) {
     throw new Error(`${label} failed (${response.status})`)
   }
   return response.json()
+}
+
+// A superseded request is not a failure: it is the intended outcome of starting
+// a newer one. Callers use this to avoid reporting an abort as an error.
+function isAbort(error) {
+  return error?.name === 'AbortError'
 }
 
 export function useApi() {
@@ -105,21 +111,37 @@ export function useApi() {
     if (isConnected) loadAll()
   })
 
+  // Each loader aborts its own previous request. Without this a slow response
+  // for an older range can land after a newer one and overwrite the chart the
+  // user is now looking at.
+  let chartAbort = null
+  let logsAbort = null
+
   async function loadChart() {
+    chartAbort?.abort()
+    const controller = new AbortController()
+    chartAbort = controller
     try {
-      return await getJson(`/prices/chart/${chartRange.value}`, 'Chart refresh')
+      return await getJson(`/prices/chart/${chartRange.value}`, 'Chart refresh', controller.signal)
     } catch (e) {
-      error.value = e?.message ?? 'Chart refresh failed'
+      if (!isAbort(e)) error.value = e?.message ?? 'Chart refresh failed'
       throw e
+    } finally {
+      if (chartAbort === controller) chartAbort = null
     }
   }
 
   async function loadLogs() {
+    logsAbort?.abort()
+    const controller = new AbortController()
+    logsAbort = controller
     try {
-      return await getJson('/logs', 'Delivery log load')
+      return await getJson('/logs', 'Delivery log load', controller.signal)
     } catch (e) {
-      error.value = e?.message ?? 'Failed to load logs'
+      if (!isAbort(e)) error.value = e?.message ?? 'Failed to load logs'
       throw e
+    } finally {
+      if (logsAbort === controller) logsAbort = null
     }
   }
 
@@ -195,7 +217,7 @@ export function useApi() {
     if (todayResult.status === 'fulfilled') today.value = todayResult.value
 
     const failure = [latestResult, chartResult, logsResult, purityResult]
-      .find((result) => result.status === 'rejected')
+      .find((result) => result.status === 'rejected' && !isAbort(result.reason))
     if (failure) {
       const message = failure.reason?.message || 'Some dashboard data could not be loaded'
       error.value = connected.value ? message : `Price feed unavailable - ${message}`
@@ -212,7 +234,10 @@ export function useApi() {
   async function refreshChartData() {
     try {
       chart.value = await loadChart()
-    } catch {
+    } catch (e) {
+      // A newer chart request aborted this one and now owns the chart; leave it
+      // alone. Clearing here would blank a chart that is about to be filled.
+      if (isAbort(e)) return
       // loadChart() already surfaced the failure through `error`; treat this
       // refresh as best-effort so callers never see a rejection. Clearing the
       // series matters for a rejected range: keeping the previous chart would

@@ -13,6 +13,7 @@ import { calculate, GRAMS_PER_UNIT, isPurity, isWeightUnit } from "./market/calc
 import { appConfig } from "./config.js";
 import { setPaused } from "./settings.js";
 import { todayStats } from "./market/bars.js";
+import { detectDeliveryGap, type GapStatus } from "./monitor/gap.js";
 import { purityRows } from "./market/purity.js";
 import type { Snapshot } from "./market/snapshot.js";
 import { feedHealth, latestSnapshot } from "./market/store.js";
@@ -308,8 +309,15 @@ async function ready(env: Env, request: Request): Promise<Response> {
     db = false;
   }
   const feed = db ? await feedHealth(env) : null;
-  const isReady = db && feed !== null && !feed.stale;
-  return json(env, { ready: isReady, db, feed }, isReady ? 200 : 503, request);
+  // Readiness also fails on a delivery gap: prices can be flowing while nothing
+  // is being delivered, which is exactly the 46-hour failure. This is the
+  // outside view of the same rule the tick applies, so it still works when the
+  // cron is not running at all.
+  const delivery: GapStatus | null = db
+    ? await detectDeliveryGap(env).catch(() => null)
+    : null;
+  const isReady = db && feed !== null && !feed.stale && delivery !== null && !delivery.gap;
+  return json(env, { ready: isReady, db, feed, delivery }, isReady ? 200 : 503, request);
 }
 
 async function telegramWebhook(env: Env, request: Request): Promise<Response> {
@@ -379,11 +387,15 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
         } catch {
           db = false;
         }
+        // The gap check is the only signal that survives a silent delivery
+        // outage, so it belongs in the health body rather than only in logs.
+        const delivery = await detectDeliveryGap(env).catch(() => null);
         return jsonWithCors(
           {
-            status: db ? "ok" : "degraded",
+            status: db && !delivery?.gap ? "ok" : "degraded",
             db,
             feed: await feedHealth(env).catch(() => null),
+            delivery,
             automation: "cron",
           },
           db ? 200 : 503,

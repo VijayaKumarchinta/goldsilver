@@ -13,12 +13,19 @@ const connected = ref(false)
 const error = ref(null)
 
 let timer = null
+let inFlight = null
 
 async function poll() {
+  // One poll at a time, and a newer poll cancels an older one: a slow response
+  // must not land after a newer one and roll the displayed price backwards.
+  inFlight?.abort()
+  const controller = new AbortController()
+  inFlight = controller
   try {
     const response = await fetch(`${apiBase}/prices/latest`, {
       headers: { Accept: 'application/json' },
       cache: 'no-store',
+      signal: controller.signal,
     })
     if (!response.ok) {
       throw new Error(`Price feed failed (${response.status})`)
@@ -29,8 +36,13 @@ async function poll() {
     connected.value = true
     error.value = null
   } catch (e) {
+    // An aborted poll was replaced by a newer one; it says nothing about the
+    // connection, so leave the state to that poll.
+    if (e?.name === 'AbortError') return
     connected.value = false
     error.value = e?.message ?? 'Price feed unavailable'
+  } finally {
+    if (inFlight === controller) inFlight = null
   }
 }
 
