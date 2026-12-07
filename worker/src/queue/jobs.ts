@@ -65,6 +65,74 @@ function parseMetals(value: string): unknown {
   }
 }
 
+/**
+ * The change gate, applied per subscriber.
+ *
+ * `globalThreshold` comes from MIN_PRICE_CHANGE_PERCENT. A subscription with
+ * its own `threshold_pct` overrides it, so one chat's tolerance no longer
+ * decides whether another chat is skipped.
+ */
+export interface DeliveryGate {
+  gold?: number;
+  silver?: number;
+  globalThreshold: number;
+}
+
+export interface CadenceSubscriber {
+  chat_id: number;
+  metals: string;
+  threshold_pct: number | null;
+}
+
+function moved(current: number | undefined, previous: number | undefined, threshold: number): boolean {
+  if (typeof current !== "number" || typeof previous !== "number" || previous <= 0) return true;
+  if (current === previous) return false;
+  if (!Number.isFinite(threshold) || threshold <= 0) return true;
+  return (Math.abs(current - previous) / previous) * 100 >= threshold;
+}
+
+/** Whether this subscriber's own threshold is met by the current prices. */
+function wantsDelivery(
+  subscriber: CadenceSubscriber,
+  gate: DeliveryGate,
+  last: { gold: number; silver: number },
+): boolean {
+  const threshold = subscriber.threshold_pct ?? gate.globalThreshold;
+  return (
+    moved(gate.gold, last.gold, threshold) ||
+    moved(gate.silver, last.silver, threshold)
+  );
+}
+
+async function cadenceSubscribers(env: Env, cadence: string): Promise<CadenceSubscriber[]> {
+  return all<CadenceSubscriber>(
+    env.DB,
+    `SELECT s.chat_id, s.metals, s.threshold_pct
+       FROM subscriptions s
+       JOIN chats c ON c.chat_id = s.chat_id
+      WHERE s.enabled = 1 AND s.cadence = ? AND c.status = 'active'
+      ORDER BY s.chat_id`,
+    cadence,
+  );
+}
+
+/**
+ * How many subscribers of this cadence would actually receive a message now.
+ * Used to skip claiming a slot when nobody is due, without making one chat's
+ * threshold suppress another chat's delivery.
+ */
+export async function countDeliverable(
+  env: Env,
+  cadence: string,
+  gate: DeliveryGate,
+): Promise<number> {
+  const subscribers = await cadenceSubscribers(env, cadence);
+  if (subscribers.length === 0) return 0;
+  const last = await lastDeliveredPrices(env);
+  if (!last) return subscribers.length;
+  return subscribers.filter((sub) => wantsDelivery(sub, gate, last)).length;
+}
+
 export async function enqueueForCadence(
   env: Env,
   cadence: string,
@@ -72,16 +140,14 @@ export async function enqueueForCadence(
   kind: string,
   slotKey: string,
   now: Date = new Date(),
+  gate?: DeliveryGate,
 ): Promise<number> {
-  const subscribers = await all<{ chat_id: number; metals: string }>(
-    env.DB,
-    `SELECT s.chat_id, s.metals
-       FROM subscriptions s
-       JOIN chats c ON c.chat_id = s.chat_id
-      WHERE s.enabled = 1 AND s.cadence = ? AND c.status = 'active'
-      ORDER BY s.chat_id`,
-    cadence,
-  );
+  const allSubscribers = await cadenceSubscribers(env, cadence);
+  let subscribers = allSubscribers;
+  if (gate && allSubscribers.length > 0) {
+    const last = await lastDeliveredPrices(env);
+    subscribers = last ? allSubscribers.filter((sub) => wantsDelivery(sub, gate, last)) : allSubscribers;
+  }
   if (subscribers.length === 0) return 0;
 
   const statements = subscribers.map((sub) => ({

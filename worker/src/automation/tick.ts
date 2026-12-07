@@ -27,7 +27,13 @@ import {
   todayOpen,
   snapshotFromQuote,
 } from "../market/store.js";
-import { enqueue, enqueueForCadence, lastDeliveredPrices } from "../queue/jobs.js";
+import {
+  countDeliverable,
+  enqueue,
+  enqueueForCadence,
+  type DeliveryGate,
+} from "../queue/jobs.js";
+import { disarmTargets, findTriggeredTargets, formatTargetReason } from "../market/targets.js";
 import { istParts } from "../time.js";
 
 
@@ -67,23 +73,6 @@ export async function claimSlot(env: Env, slotKey: string, now: Date): Promise<b
     .bind(slotKey, now.toISOString())
     .run();
   return (result.meta.changes ?? 0) > 0;
-}
-
-/** True when the newest price differs from the last delivered one. */
-async function priceChanged(env: Env, snapshot: Snapshot): Promise<boolean> {
-  const last = await lastDeliveredPrices(env);
-  if (!last) return true;
-  const threshold = Number(env.MIN_PRICE_CHANGE_PERCENT ?? 0);
-  const moved = (current: number | undefined, previous: number | undefined): boolean => {
-    if (typeof current !== "number" || typeof previous !== "number" || previous <= 0) return true;
-    if (current === previous) return false;
-    if (!Number.isFinite(threshold) || threshold <= 0) return true;
-    return (Math.abs(current - previous) / previous) * 100 >= threshold;
-  };
-  return (
-    moved(snapshot.metals.XAU?.inr_per_gram, last.gold) ||
-    moved(snapshot.metals.XAG?.inr_per_gram, last.silver)
-  );
 }
 
 export async function dataTick(env: Env, now: Date = new Date()): Promise<TickResult> {
@@ -140,19 +129,24 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
     result.archived = true;
   }
 
-  // The 10-minute cadence is gated on a price change: a slot with no movement
-  // produces no jobs for 10m subscribers.
+  // The 10-minute cadence is gated on a price change, applied per subscriber:
+  // each chat's own threshold decides whether it is skipped, so one chat's
+  // tolerance cannot suppress another chat's delivery.
   if (periodicDue && state.status === "OPEN") {
-    const changed = await priceChanged(env, snapshot);
-    if (changed) {
+    const gate: DeliveryGate = {
+      gold: snapshot.metals.XAU?.inr_per_gram,
+      silver: snapshot.metals.XAG?.inr_per_gram,
+      globalThreshold: Number(env.MIN_PRICE_CHANGE_PERCENT ?? 0),
+    };
+    const deliverable = await countDeliverable(env, `${interval}m`, gate);
+    if (deliverable > 0) {
       const slotTime = new Date(Math.floor(now.getTime() / (interval * 60_000)) * interval * 60_000);
       const slotKey = `periodic:${interval}m:${slotTime.toISOString()}`;
-      const delivered = await deliver(env, snapshot, now, slotKey, `${interval}m`, "periodic");
+      const delivered = await deliver(env, snapshot, now, slotKey, `${interval}m`, "periodic", gate);
       if (delivered) {
         result.slots.push(slotKey);
         result.snapshot_id = delivered.snapshotId;
         result.queued += delivered.queued;
-        result.alerts = await fanOutAlerts(env, snapshot, delivered.snapshotId, now);
       }
     } else {
       result.unchanged = true;
@@ -172,6 +166,11 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
       }
     }
   }
+
+  // Alerts are event-driven. They are evaluated on every tick that has a fresh
+  // snapshot, independent of periodic slots and of the change gate: a plain
+  // z-score or price-target crossing must not wait for an unrelated slot.
+  result.alerts = await fanOutAlerts(env, snapshot, now);
 
   // Open and close notices are keyed by the calendar boundary, not by whether
   // the previous tick observed the transition. A skipped tick, a cold start or
@@ -210,20 +209,23 @@ async function deliver(
   slotKey: string,
   cadence: string,
   kind: string,
+  gate?: DeliveryGate,
 ): Promise<{ snapshotId: number; queued: number } | null> {
   if (!(await claimSlot(env, slotKey, now))) return null;
   const snapshotId = await saveSnapshot(env, snapshot, kind);
-  const queued = await enqueueForCadence(env, cadence, snapshotId, kind, slotKey, now);
+  const queued = await enqueueForCadence(env, cadence, snapshotId, kind, slotKey, now, gate);
   return { snapshotId, queued };
 }
 
-async function fanOutAlerts(
-  env: Env,
-  snapshot: Snapshot,
-  snapshotId: number,
-  now: Date,
-): Promise<number> {
+async function fanOutAlerts(env: Env, snapshot: Snapshot, now: Date): Promise<number> {
   const targets = await findAlertTargets(env, snapshot, now);
+  const priceTargets = await findTriggeredTargets(env, snapshot);
+  if (targets.length === 0 && priceTargets.length === 0) return 0;
+
+  // Alerts need a snapshot id for the ledger. Store one only when something
+  // has actually fired, so a quiet tick writes no extra row.
+  const snapshotId = await saveSnapshot(env, snapshot, "alert");
+
   // One alert per chat per symbol per hour. The hour bucket in the slot key
   // gives the cooldown through the queue's own unique constraint, so a move
   // that stays anomalous is not re-sent every ten minutes.
@@ -245,5 +247,26 @@ async function fanOutAlerts(
     });
     if (ok) created += 1;
   }
+
+  // A price target fires once: the slot key is the target id, so a retried
+  // sweep cannot send it twice, and it disarms rather than repeating.
+  for (const target of priceTargets) {
+    const ok = await enqueue(env, {
+      chatId: target.chat_id,
+      snapshotId,
+      kind: "price_target",
+      slotKey: `target:${target.id}`,
+      payload: {
+        symbol: target.symbol,
+        direction: target.direction,
+        level: target.level,
+        reason: formatTargetReason(target),
+        metals: target.metals,
+      },
+      now,
+    });
+    if (ok) created += 1;
+  }
+  await disarmTargets(env, priceTargets.map((target) => target.id), now);
   return created;
 }

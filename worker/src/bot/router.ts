@@ -7,12 +7,20 @@ import { latestSnapshot, saveSnapshot } from "../market/store.js";
 import { enqueue } from "../queue/jobs.js";
 import { dispatchPending } from "../queue/dispatch.js";
 import { istParts } from "../time.js";
+import {
+  listTargets,
+  removeTarget,
+  saveTarget,
+  type TargetDirection,
+  type TargetSymbol,
+} from "../market/targets.js";
 import { answerCallback, sendMessage } from "../telegram/api.js";
 import {
   getChatStatus,
   getSubscription,
   reactivate,
   setChatStatus,
+  setThreshold,
   upsertChat,
   upsertSubscription,
   type Subscription,
@@ -68,6 +76,83 @@ function parseSettingsArgs(text: string): {
     }
   }
   return { metals, cadence, error: null };
+}
+
+const ALERT_USAGE = "Use: /alert gold above 155000 per10g  (or silver below 120 perg). The level needs an explicit unit: perg or per10g.";
+
+/** Normalises "1,55,000", "Rs 155000", "155000/-" to 155000. */
+function parseLevel(raw: string): number | null {
+  const cleaned = raw.replace(/[₹,\s]/gi, "").replace(/^rs/i, "").replace(/\/?-?$/, "");
+  const value = Number(cleaned);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+interface AlertArgs {
+  symbol: TargetSymbol;
+  direction: TargetDirection;
+  /** Always stored per gram; a per10g input is divided by ten. */
+  levelPerGram: number;
+  error: string | null;
+}
+
+function parseAlertArgs(text: string): AlertArgs {
+  const args = text.split(/\s+/).slice(1).filter(Boolean);
+  const fail = (error: string): AlertArgs => ({ symbol: "XAU", direction: "above", levelPerGram: 0, error });
+
+  if (args.length < 4) return fail(ALERT_USAGE);
+  const [metalRaw, directionRaw, levelRaw, unitRaw] = args;
+
+  const metal = metalRaw.toLowerCase();
+  const symbol: TargetSymbol | null =
+    metal === "gold" || metal === "xau" ? "XAU" : metal === "silver" || metal === "xag" ? "XAG" : null;
+  if (!symbol) return fail(`Unknown metal "${metalRaw}". ${ALERT_USAGE}`);
+
+  const directionWord = directionRaw.toLowerCase();
+  const direction: TargetDirection | null =
+    directionWord === "above" || directionWord === "over" || directionWord === "crosses-above"
+      ? "above"
+      : directionWord === "below" || directionWord === "under"
+        ? "below"
+        : null;
+  if (!direction) return fail(`Unknown direction "${directionRaw}". ${ALERT_USAGE}`);
+
+  const level = parseLevel(levelRaw);
+  if (level === null) return fail(`Could not read the level "${levelRaw}". ${ALERT_USAGE}`);
+
+  // The unit is required: "155000" alone is ambiguous between per gram and
+  // per 10 g, which differ by a factor of ten.
+  const unit = unitRaw.toLowerCase().replace(/\s/g, "");
+  const perGram = ["perg", "g", "gram", "grams", "/g"].includes(unit);
+  const per10g = ["per10g", "10g", "per10gram", "per10grams", "/10g"].includes(unit);
+  if (!perGram && !per10g) {
+    return fail(`Please state the unit: "${unitRaw}" is not one. ${ALERT_USAGE}`);
+  }
+
+  return {
+    symbol,
+    direction,
+    levelPerGram: per10g ? level / 10 : level,
+    error: null,
+  };
+}
+
+function thresholdText(sub: Subscription | null): string {
+  if (!sub || sub.threshold_pct === null) {
+    return "Your threshold: the global default (any price change).";
+  }
+  return `Your threshold: ${sub.threshold_pct}% change before a scheduled update is sent.`;
+}
+
+/** `/settings threshold 2` or `/settings threshold off`. */
+function parseThresholdArgs(text: string): { value: number | null | undefined } {
+  const args = text.split(/\s+/).slice(1).filter(Boolean).map((a) => a.toLowerCase());
+  if (args[0] !== "threshold") return { value: undefined };
+  if (args.length < 2) return { value: undefined };
+  const raw = args[1].replace("%", "");
+  if (raw === "off" || raw === "default" || raw === "none") return { value: null };
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 50) return { value: undefined };
+  return { value: parsed };
 }
 
 /** The line that explains when messages actually arrive. */
@@ -258,6 +343,13 @@ export async function handleUpdate(env: Env, update: Record<string, any>): Promi
       return;
     }
     case "/settings": {
+      const threshold = parseThresholdArgs(text);
+      if (threshold.value !== undefined) {
+        await setThreshold(env, chatId, threshold.value);
+        const updated = await getSubscription(env, chatId);
+        await reply(thresholdText(updated));
+        return;
+      }
       const parsed = parseSettingsArgs(text);
       if (parsed.error) {
         await reply(`${SETTINGS_USAGE}\n\n"${parsed.error}" is not a metal or a frequency.`);
@@ -289,6 +381,47 @@ export async function handleUpdate(env: Env, update: Record<string, any>): Promi
         return;
       }
       await sendMessage(env, chatId, await answerQuestion(env, question), { markdown: false });
+      return;
+    }
+    case "/alert": {
+      const parsed = parseAlertArgs(text);
+      if (parsed.error) {
+        await reply(parsed.error);
+        return;
+      }
+      await saveTarget(env, chatId, parsed.symbol, parsed.direction, parsed.levelPerGram);
+      const label = parsed.symbol === "XAU" ? "Gold" : "Silver";
+      await reply(
+        [
+          `Alert set: ${label} ${parsed.direction} Rs ${money(parsed.levelPerGram)} per gram`,
+          `(Rs ${money(parsed.levelPerGram * 10)} per 10 g).`,
+          "You will get one message when it is reached; the alert then stops.",
+        ].join("\n"),
+      );
+      return;
+    }
+    case "/list": {
+      const targets = await listTargets(env, chatId);
+      if (targets.length === 0) {
+        await reply(`No price alerts yet. ${ALERT_USAGE}`);
+        return;
+      }
+      const lines = targets.map((target) => {
+        const label = target.symbol === "XAU" ? "Gold" : "Silver";
+        const state = target.armed === 1 ? "armed" : `fired ${target.triggered_at ?? ""}`.trim();
+        return `#${target.id} ${label} ${target.direction} Rs ${money(target.level_inr_per_gram)}/g - ${state}`;
+      });
+      await reply(["Your price alerts", "", ...lines, "", "Remove one with /remove <id>"].join("\n"));
+      return;
+    }
+    case "/remove": {
+      const id = Number(text.split(/\s+/)[1]);
+      if (!Number.isInteger(id) || id <= 0) {
+        await reply("Use: /remove <id>, where the id comes from /list.");
+        return;
+      }
+      const removed = await removeTarget(env, chatId, id);
+      await reply(removed ? `Alert #${id} removed.` : `No alert #${id} in your list. /list shows your alerts.`);
       return;
     }
     case "/stop": {
@@ -443,6 +576,10 @@ function helpText(language: string): string {
     "/price - current gold and silver prices",
     "/settings [gold|silver] [10m|hourly|open_close|alerts_only] - change preferences (no arguments shows the current ones)",
     "/ask <question> - e.g. /ask gold price today, /ask silver change, /ask gold yesterday",
+    "/alert gold above 155000 per10g - tell me when a level is reached (unit required: perg or per10g)",
+    "/list - your price alerts",
+    "/remove <id> - delete one price alert",
+    "/settings threshold 2 - only send scheduled updates when the price moved 2% (off restores the default)",
     "/stop - unsubscribe",
     "/help - this list",
     "",

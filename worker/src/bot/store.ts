@@ -12,6 +12,8 @@ export interface Subscription {
   metals: MetalName[];
   cadence: string;
   alert_z: number | null;
+  /** Per-chat change threshold in percent; NULL inherits the global gate. */
+  threshold_pct: number | null;
   enabled: number;
 }
 
@@ -67,8 +69,9 @@ export async function getSubscription(env: Env, chatId: number): Promise<Subscri
     metals: string;
     cadence: string;
     alert_z: number | null;
+    threshold_pct: number | null;
     enabled: number;
-  }>(env.DB, "SELECT chat_id, metals, cadence, alert_z, enabled FROM subscriptions WHERE chat_id = ?", chatId);
+  }>(env.DB, "SELECT chat_id, metals, cadence, alert_z, threshold_pct, enabled FROM subscriptions WHERE chat_id = ?", chatId);
   if (!row) return null;
   return { ...row, metals: parseMetals(row.metals) };
 }
@@ -79,6 +82,20 @@ function parseMetals(value: string): MetalName[] {
   } catch {
     return normalizeMetals([]);
   }
+}
+
+export async function setThreshold(
+  env: Env,
+  chatId: number,
+  thresholdPct: number | null,
+): Promise<void> {
+  await run(
+    env.DB,
+    "UPDATE subscriptions SET threshold_pct = ?, updated_at = ? WHERE chat_id = ?",
+    thresholdPct,
+    new Date().toISOString(),
+    chatId,
+  );
 }
 
 export async function upsertSubscription(

@@ -81,7 +81,7 @@ export async function generateText(
 
   const fallback = (reason: string): GeneratedText => ({
     text:
-      kind === "alert"
+      kind === "alert" || kind === "price_target"
         ? formatAlertMessage(alertReason, snapshot, {
             symbol: typeof payload.symbol === "string" ? payload.symbol : undefined,
           })
@@ -127,7 +127,7 @@ async function recordGeneration(
   reason: string | undefined,
   latencyMs: number,
 ): Promise<void> {
-  const purpose = kind === "alert" ? "alert" : "commentary";
+  const purpose = kind === "alert" || kind === "price_target" ? "alert" : "commentary";
   try {
     await env.DB.prepare(
       `INSERT INTO ai_generations (slot_key, purpose, outcome, reason, latency_ms, created_at)
