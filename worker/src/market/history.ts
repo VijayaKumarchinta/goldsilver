@@ -8,6 +8,9 @@
 import { all, round2 } from "../db.js";
 
 const RANGE_HOURS: Record<string, number> = { "1D": 24, "7D": 168, "30D": 720 };
+
+/** The ranges this endpoint can serve, in menu order. */
+export const CHART_RANGES = ["1D", "7D", "30D"] as const;
 const MAX_POINTS: Record<string, number> = { "1D": 288, "7D": 336, "30D": 360 };
 
 export interface ChartSeries {
@@ -47,12 +50,20 @@ function downsample<T>(items: T[], maxPoints: number): T[] {
   return [...indexes].sort((a, b) => a - b).map((i) => items[i]);
 }
 
+/**
+ * Series for a supported range, or null for an unsupported one.
+ *
+ * Returning null rather than falling back to 7D is deliberate: a caller that
+ * asked for 1Y and was handed a week of data cannot tell the difference, and
+ * would draw a chart that silently misrepresents the span.
+ */
 export async function chartHistory(
   db: D1Database,
   range: string,
   now: Date = new Date(),
-): Promise<ChartSeries> {
-  const key = range in RANGE_HOURS ? range : "7D";
+): Promise<ChartSeries | null> {
+  if (!(range in RANGE_HOURS)) return null;
+  const key = range;
   const since = new Date(now.getTime() - RANGE_HOURS[key] * 3600_000).toISOString();
 
   const rows = await all<{ captured_at: string; symbol: "XAU" | "XAG"; inr_per_gram: number }>(

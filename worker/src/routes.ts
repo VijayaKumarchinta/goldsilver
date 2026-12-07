@@ -8,7 +8,8 @@ import { adminAllowed, json, preflight } from "./http.js";
 import { handleUpdate } from "./bot/router.js";
 import { activeChatCount, countByCadence } from "./bot/store.js";
 import { marketState, nextUpdateAt, parseHolidays } from "./market/calendar.js";
-import { chartHistory } from "./market/history.js";
+import { chartHistory, CHART_RANGES } from "./market/history.js";
+import { calculate, GRAMS_PER_UNIT, isPurity, isWeightUnit } from "./market/calc.js";
 import { purityRows } from "./market/purity.js";
 import type { Snapshot } from "./market/snapshot.js";
 import { feedHealth, latestSnapshot } from "./market/store.js";
@@ -73,6 +74,60 @@ async function deliveryStatus(env: Env) {
     last_periodic_error: redact(env, lastJob?.last_error ?? null),
     last_periodic_sent_at: lastSent,
   };
+}
+
+/**
+ * GET /api/calc?price=155000&unit=10g&qty=1&purity=22K&making=8&gst=3
+ *
+ * The same arithmetic the bot uses. `price` is INR per gram of fine metal;
+ * when omitted, the current gold price is used.
+ */
+async function jewelleryCalc(env: Env, request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const params = url.searchParams;
+
+  const unit = (params.get("unit") ?? "g").toLowerCase();
+  if (!isWeightUnit(unit)) {
+    return json(env, { error: "unsupported_unit", supported: Object.keys(GRAMS_PER_UNIT) }, 400, request);
+  }
+
+  let purity = null;
+  const purityRaw = params.get("purity");
+  if (purityRaw !== null) {
+    const normalised = /k$/i.test(purityRaw) ? purityRaw.toUpperCase() : `${purityRaw.toUpperCase()}K`;
+    if (!isPurity(normalised)) {
+      return json(env, { error: "unsupported_purity", supported: ["24K", "22K", "18K"] }, 400, request);
+    }
+    purity = normalised;
+  }
+
+  let pricePerGram = Number(params.get("price"));
+  if (!Number.isFinite(pricePerGram) || pricePerGram <= 0) {
+    const snapshot = await latestSnapshot(env);
+    pricePerGram = snapshot?.metals.XAU?.inr_per_gram ?? Number.NaN;
+  }
+  if (!Number.isFinite(pricePerGram) || pricePerGram <= 0) {
+    return json(env, { error: "price_required" }, 400, request);
+  }
+
+  const quantity = Number(params.get("qty") ?? "1");
+  if (!Number.isFinite(quantity) || quantity <= 0) {
+    return json(env, { error: "invalid_quantity" }, 400, request);
+  }
+
+  const makingPct = Number(params.get("making") ?? "0");
+  const gstRaw = params.get("gst");
+  const gstPct = gstRaw === null ? Number(env.GST_PERCENT ?? "0") : Number(gstRaw);
+
+  const result = calculate({
+    pricePerGram,
+    quantity,
+    unit,
+    purity: purity ?? undefined,
+    makingPct: Number.isFinite(makingPct) ? makingPct : 0,
+    gstPct: Number.isFinite(gstPct) ? gstPct : 0,
+  });
+  return json(env, { ...result, pricePerGram, unit, quantity }, 200, request);
 }
 
 async function pricesLatest(env: Env, request: Request): Promise<Response> {
@@ -319,7 +374,18 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
         return ready(env, request);
       default:
         if (path.startsWith("/api/prices/chart/") || path.startsWith("/prices/chart/")) {
-          return jsonWithCors(await chartHistory(env.DB, path.replace(/^\/?api\/prices\/chart\//, "")));
+          const range = path.replace(/^\/?api\/prices\/chart\//, "");
+          const series = await chartHistory(env.DB, range);
+          if (!series) {
+            return jsonWithCors(
+              { error: "unsupported_range", range, supported: CHART_RANGES },
+              400,
+            );
+          }
+          return jsonWithCors(series);
+        }
+        if (path === "/api/calc" || path === "/calc") {
+          return jewelleryCalc(env, request);
         }
         return jsonWithCors({ error: "not found" }, 404);
     }

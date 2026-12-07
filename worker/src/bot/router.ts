@@ -3,6 +3,7 @@
 // sync, which is what made the Python callbacks unreachable.
 
 import type { Env } from "../env.js";
+import { calculate, parseQuantityArgs } from "../market/calc.js";
 import { latestSnapshot, saveSnapshot } from "../market/store.js";
 import { enqueue } from "../queue/jobs.js";
 import { dispatchPending } from "../queue/dispatch.js";
@@ -383,6 +384,62 @@ export async function handleUpdate(env: Env, update: Record<string, any>): Promi
       await sendMessage(env, chatId, await answerQuestion(env, question), { markdown: false });
       return;
     }
+    case "/ratio": {
+      const snapshot = await latestSnapshot(env);
+      const gold = snapshot?.metals.XAU?.inr_per_gram;
+      const silver = snapshot?.metals.XAG?.inr_per_gram;
+      if (typeof gold !== "number" || typeof silver !== "number" || silver <= 0) {
+        await reply("No price data yet, so the gold/silver ratio cannot be computed.");
+        return;
+      }
+      const ratio = gold / silver;
+      await reply(
+        [
+          `Gold/silver ratio: ${ratio.toFixed(2)}`,
+          "",
+          `Gold: Rs ${money(gold)} per gram`,
+          `Silver: Rs ${money(silver)} per gram`,
+          "",
+          "How many grams of silver one gram of gold buys, at these quotes.",
+        ].join("\n"),
+      );
+      return;
+    }
+    case "/calc": {
+      const parsed = parseQuantityArgs(text.split(/\s+/).slice(1));
+      if (parsed.error) {
+        await reply(parsed.error);
+        return;
+      }
+      const snapshot = await latestSnapshot(env);
+      const pricePerGram = snapshot?.metals.XAU?.inr_per_gram;
+      if (typeof pricePerGram !== "number") {
+        await reply("No gold price available yet, so the calculator has nothing to work from.");
+        return;
+      }
+      const gstPct = Number(env.GST_PERCENT ?? "0");
+      const result = calculate({
+        pricePerGram,
+        quantity: parsed.quantity,
+        unit: parsed.unit,
+        purity: parsed.purity,
+        gstPct: Number.isFinite(gstPct) ? gstPct : 0,
+      });
+      await reply(
+        [
+          `Value of ${parsed.quantity}${parsed.unit} of ${parsed.purity} gold`,
+          "",
+          `Weight: ${result.grams} g`,
+          `Metal: Rs ${money(result.metalInr)}`,
+          `GST (${Number.isFinite(gstPct) ? gstPct : 0}%): Rs ${money(result.gstInr)}`,
+          `Total: Rs ${money(result.totalInr)}`,
+          "",
+          `Based on the quoted fine-gold price of Rs ${money(pricePerGram)} per gram.`,
+          "Making charges and local premiums are not included.",
+        ].join("\n"),
+      );
+      return;
+    }
     case "/alert": {
       const parsed = parseAlertArgs(text);
       if (parsed.error) {
@@ -576,6 +633,8 @@ function helpText(language: string): string {
     "/price - current gold and silver prices",
     "/settings [gold|silver] [10m|hourly|open_close|alerts_only] - change preferences (no arguments shows the current ones)",
     "/ask <question> - e.g. /ask gold price today, /ask silver change, /ask gold yesterday",
+    "/ratio - the gold/silver ratio at current prices",
+    "/calc 10g 22k - value a weight of gold (g, 10g, kg, tola, oz; 24k, 22k, 18k)",
     "/alert gold above 155000 per10g - tell me when a level is reached (unit required: perg or per10g)",
     "/list - your price alerts",
     "/remove <id> - delete one price alert",

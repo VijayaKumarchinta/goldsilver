@@ -178,7 +178,10 @@ export function useApi() {
       chart.value = await loadChart()
     } catch {
       // loadChart() already surfaced the failure through `error`; treat this
-      // refresh as best-effort so callers never see a rejection.
+      // refresh as best-effort so callers never see a rejection. Clearing the
+      // series matters for a rejected range: keeping the previous chart would
+      // show one range's data under the newly selected range's label.
+      chart.value = { labels: [], gold: [], silver: [], live: false }
     }
   }
 
