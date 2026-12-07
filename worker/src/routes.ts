@@ -418,7 +418,11 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
         return ready(env, request);
       default:
         if (path.startsWith("/api/prices/chart/") || path.startsWith("/prices/chart/")) {
-          const range = path.replace(/^\/?api\/prices\/chart\//, "");
+          // Both prefixes are served, and the dashboard calls the one without
+          // /api (its base URL is the worker root). Stripping only the /api form
+          // left the whole path as the range, which used to be hidden by the
+          // silent 7D fallback and became a 400 when that fallback was removed.
+          const range = path.replace(/^\/(?:api\/)?prices\/chart\//, "");
           const series = await chartHistory(env.DB, range);
           if (!series) {
             return jsonWithCors(

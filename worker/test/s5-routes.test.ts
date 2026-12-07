@@ -29,6 +29,32 @@ describe("S5.3 the chart endpoint refuses an unsupported range", () => {
     expect(body.supported).toContain("7D");
   });
 
+  it("serves a supported range under both URL prefixes", async () => {
+    // The dashboard calls the prefix without /api, because its base URL is the
+    // worker root. Stripping only the /api form made every dashboard chart a
+    // 400 once the silent 7D fallback was removed.
+    for (const prefix of ["/api/prices/chart", "/prices/chart"]) {
+      const response = await handleRequest(
+        new Request(`https://example.com${prefix}/1D`),
+        workerEnv,
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { labels: unknown[]; error?: string };
+      expect(body.error).toBeUndefined();
+      expect(Array.isArray(body.labels)).toBe(true);
+    }
+  });
+
+  it("rejects an unsupported range under both URL prefixes", async () => {
+    for (const prefix of ["/api/prices/chart", "/prices/chart"]) {
+      const response = await handleRequest(
+        new Request(`https://example.com${prefix}/2Y`),
+        workerEnv,
+      );
+      expect(response.status).toBe(400);
+    }
+  });
+
   it("still serves a supported range", async () => {
     const response = await handleRequest(
       new Request("https://example.com/api/prices/chart/7D"),
