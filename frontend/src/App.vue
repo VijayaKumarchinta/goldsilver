@@ -1,5 +1,8 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
+
+import CalcSection from './components/CalcSection.vue'
+import OperatorPanel from './components/OperatorPanel.vue'
 import HeaderBar from './components/HeaderBar.vue'
 import NotificationLogs from './components/NotificationLogs.vue'
 import PriceChart from './components/PriceChart.vue'
@@ -187,59 +190,9 @@ function toNumber(value) {
   return Number.isFinite(n) ? n : null
 }
 
-const TROY_OUNCE_GRAMS = 31.1034768
-
-function spotRateFx() {
-  return toNumber(prices.value?.fx?.USD_INR)
-}
-
-function spotQuoteFx(quote) {
-  const usd = toNumber(quote?.usd_oz)
-  const fx = spotRateFx()
-  if (usd == null || fx == null) return null
-  return usd * fx
-}
-
-// Landed price per gram before duty/GST rounding: USD/oz x USD/INR / grams per troy oz.
-function spotBasePerGram(quote) {
-  const usd = spotQuoteFx(quote)
-  if (usd == null) return null
-  return usd / TROY_OUNCE_GRAMS
-}
-
-// The backend stores the compounded levy as one effective percentage
-// (tax_percent = (1 + duty%) x (1 + GST%) - 1), so the example uses that number
-// rather than a hardcoded rate pair. /api/config supplies the fallback for a
-// reading that predates the tax columns, so even then the page reflects this
-// deployment's rates.
-function effectiveTaxRate(quote) {
-  const rate = toNumber(quote?.tax_percent)
-  if (rate != null && rate >= 0) return rate / 100
-  const fallback = toNumber(config.value?.effective_tax_percent?.gold)
-  return fallback != null ? fallback / 100 : 0
-}
-
-// Operator controls: the token is never bundled and never persisted here.
-const adminToken = ref('')
-const adminNote = ref('')
-const adminBusy = ref(false)
-
-async function togglePause(next) {
-  if (!adminToken.value) {
-    adminNote.value = 'Enter the admin token first.'
-    return
-  }
-  adminBusy.value = true
-  adminNote.value = ''
-  try {
-    const updated = await saveAdminConfig(adminToken.value, next)
-    adminNote.value = updated?.paused ? 'Deliveries paused.' : 'Deliveries resumed.'
-  } catch (e) {
-    adminNote.value = e?.message ?? 'Save failed'
-  } finally {
-    adminBusy.value = false
-  }
-}
+// The worked-example arithmetic lives in utils/spotEstimate.js and is rendered
+// by CalcSection; the page only supplies the current quote and rates.
+const usdInrRate = computed(() => toNumber(prices.value?.fx?.USD_INR))
 
 // Low and high so far today, from the same aggregation that closes the daily
 // bar. The backend marks the day incomplete, so the label says "so far" rather
@@ -257,24 +210,6 @@ const goldTaxPercent = computed(() => {
   if (fromQuote != null) return fromQuote
   return toNumber(config.value?.effective_tax_percent?.gold)
 })
-
-function spotTaxedPerGram(quote) {
-  const base = spotBasePerGram(quote)
-  if (base == null) return null
-  return base * (1 + effectiveTaxRate(quote))
-}
-
-function spotTaxAmount10g(quote) {
-  const base = spotBasePerGram(quote)
-  if (base == null) return null
-  return base * (1 + effectiveTaxRate(quote) - 1) * 10
-}
-
-function spotTaxed10g(quote) {
-  const base = spotBasePerGram(quote)
-  if (base == null) return null
-  return base * (1 + effectiveTaxRate(quote)) * 10
-}
 
 function spotPricePerGram(quote) {
   if (!quote) return null
@@ -568,59 +503,9 @@ function onRangeChange(range) {
         </aside>
       </section>
 
-      <section class="calc-section" aria-labelledby="calc-title">
-        <h2 id="calc-title">How These Prices Are Worked Out</h2>
-        <p>
-          International spot is quoted in US dollars per troy ounce. Bullion Desk
-          converts it to rupees with the current USD/INR rate, then adds import duty and
-          GST. Duty is charged on the converted price, and GST is charged on the
-          duty-paid price, so they build on each other rather than adding up separately.
-        </p>
+      <CalcSection :gold="gold" :fx="usdInrRate" :gold-tax-percent="goldTaxPercent" :config="config" />
 
-        <p class="calc-constant">1 troy ounce = 31.1034768 grams</p>
-
-        <p class="calc-example">
-          <template v-if="gold">
-            For gold at <strong>${{ gold.usd_oz }}/oz</strong> with a USD/INR rate of
-            <strong>{{ spotRateFx().toFixed(2) }}</strong>:
-            ${{ gold.usd_oz }} × {{ spotRateFx().toFixed(2) }} =
-            <strong>₹{{ spotQuoteFx(gold).toFixed(2) }}</strong> per troy ounce,
-            or <strong>₹{{ spotBasePerGram(gold).toFixed(2) }}</strong> per gram before tax.
-            After {{ goldTaxPercent ?? 0 }}% effective duty and GST that becomes
-            <strong>₹{{ spotTaxedPerGram(gold).toFixed(2) }}</strong> per gram and
-            <strong>₹{{ spotTaxed10g(gold).toFixed(2) }}</strong> per 10 g —
-            ₹{{ spotTaxAmount10g(gold).toFixed(2) }} of that is duty and GST.
-          </template>
-        </p>
-
-        <p class="calc-note">
-          Current rates: import duty {{ config?.tax?.gold_duty_percent ?? '-' }}% on gold and
-          {{ config?.tax?.silver_duty_percent ?? '-' }}% on silver, with
-          {{ config?.tax?.gst_percent ?? '-' }}% GST charged on the duty-paid value.
-          Making charges, dealer premiums and local premiums are not included. The rates
-          above are the ones in force for this reading and can change.
-        </p>
-      </section>
-
-      
-      <section class="calc-section" aria-labelledby="operator-title">
-        <h2 id="operator-title">Operator</h2>
-        <p class="calc-note">
-          Pausing holds the message queue; prices keep updating. The token is the
-          server's ADMIN_TOKEN and is not stored by this page.
-        </p>
-        <p>
-          <label for="admin-token">Admin token</label>
-          <input id="admin-token" v-model="adminToken" type="password" autocomplete="off" />
-        </p>
-        <p>
-          <button type="button" :disabled="adminBusy" @click="togglePause(!config?.paused)">
-            {{ config?.paused ? 'Resume deliveries' : 'Pause deliveries' }}
-          </button>
-          <span role="status">{{ adminNote }}</span>
-        </p>
-        <p class="calc-note">{{ config?.paused ? 'Deliveries are currently paused.' : 'Deliveries are running.' }}</p>
-      </section>
+      <OperatorPanel :paused="Boolean(config?.paused)" :save="saveAdminConfig" />
     </main>
   </div>
 </template>
@@ -849,31 +734,6 @@ function onRangeChange(range) {
 .delivery-facts dd { margin: 0; color: var(--ink); font-size: 12px; font-weight: 650; }
 .delivery-note { margin: 10px 0 0; color: var(--mute); font-size: 11px; line-height: 1.55; }
 .delivery-column :deep(.panel) { min-width: 0; }
-
-.calc-section {
-  max-width: 96ch;
-  padding: 16px 18px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel);
-  color: var(--ink-2);
-  font-size: 12px;
-  line-height: 1.7;
-}
-
-.calc-section h2 { margin: 0 0 8px; color: var(--ink); font-size: 14px; font-weight: 750; }
-.calc-section p { margin: 0 0 8px; }
-.calc-constant { color: var(--gold); font-weight: 700; }
-.calc-example { margin: 0 0 8px; }
-.calc-formulas { margin: 0 0 8px; padding-left: 18px; }
-.calc-formulas li { margin: 2px 0; }
-.calc-formulas code {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--chip);
-  color: var(--ink);
-  font-size: 11px;
-}
 
 @media (max-width: 1000px) {
   .dashboard-main { padding: 24px 20px 40px; }
