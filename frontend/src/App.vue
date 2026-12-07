@@ -187,13 +187,7 @@ function toNumber(value) {
   return Number.isFinite(n) ? n : null
 }
 
-// Tax is applied to the INR value, never to the USD one: the INR quote is
-// already in rupees and is multiplied by (1 + tax rate). The international
-// USD/oz figure is only a reference rate shown alongside, not the base.
-const TAX_MULTIPLIER = 1.1845
 const TROY_OUNCE_GRAMS = 31.1034768
-const DUTY_PERCENT = 15
-const GST_PERCENT = 3
 
 function spotRateFx() {
   return toNumber(prices.value?.fx?.USD_INR)
@@ -213,22 +207,30 @@ function spotBasePerGram(quote) {
   return usd / TROY_OUNCE_GRAMS
 }
 
+// The backend stores the compounded levy as one effective percentage
+// (tax_percent = 1 + duty% x (1 + GST%)), so the example must use that
+// number rather than a hardcoded 15/3 pair.
+function effectiveTaxRate(quote) {
+  const rate = toNumber(quote?.tax_percent)
+  return rate != null && rate >= 0 ? rate / 100 : 0.1845
+}
+
 function spotTaxedPerGram(quote) {
   const base = spotBasePerGram(quote)
   if (base == null) return null
-  return base * (1 + DUTY_PERCENT / 100) * (1 + GST_PERCENT / 100)
+  return base * (1 + effectiveTaxRate(quote))
 }
 
 function spotTaxAmount10g(quote) {
   const base = spotBasePerGram(quote)
   if (base == null) return null
-  return base * ((1 + DUTY_PERCENT / 100) * (1 + GST_PERCENT / 100) - 1) * 10
+  return base * (1 + effectiveTaxRate(quote) - 1) * 10
 }
 
 function spotTaxed10g(quote) {
   const base = spotBasePerGram(quote)
   if (base == null) return null
-  return base * (1 + DUTY_PERCENT / 100) * (1 + GST_PERCENT / 100) * 10
+  return base * (1 + effectiveTaxRate(quote)) * 10
 }
 
 function spotPricePerGram(quote) {
@@ -247,9 +249,11 @@ function spotPrice10g(quote) {
 
 function spotPriceExTax(quote) {
   if (!quote) return null
-  const perGram = toNumber(quote.inr_per_gram)
-  if (perGram == null) return null
-  return money(perGram * 10 * TAX_MULTIPLIER, 2)
+  // Prefer the landed price the backend captured (tax_inr_per_gram / _per_10g).
+  // That is the number Telegram sends, so the dashboard cannot disagree with it.
+  if (quote.inr_tax_10g != null) return money(quote.inr_tax_10g, 2)
+  if (quote.inr_tax_gram != null) return money(quote.inr_tax_gram * 10, 2)
+  return null
 }
 
 function changePercent(quote) {
@@ -304,7 +308,9 @@ const chartSummary = computed(() => {
   }
   const first = chartRows.value[0]
   const latest = chartRows.value[chartRows.value.length - 1]
-  return `${chartRange.value} history has ${chartRows.value.length} saved readings, from ${first.label} to ${latest.label}.`
+  const goldText = latest.gold === null ? 'gold unavailable' : `gold ${money(latest.gold)} per 10 g`
+  const silverText = latest.silver === null ? 'silver unavailable' : `silver ${money(latest.silver)} per gram`
+  return `${chartRange.value} history: ${chartRows.value.length} readings from ${first.label} to ${latest.label}. ${goldText}; ${silverText}.`
 })
 
 function onRangeChange(range) {
@@ -330,7 +336,7 @@ function onRangeChange(range) {
           <span class="feed-light" aria-hidden="true"></span>
           <div class="feed-summary-copy">
             <strong>{{ feedStatus }}</strong>
-            <span>Listens over WebSocket</span>
+            <span>Polled from REST every minute</span>
           </div>
           <div class="feed-summary-time">
             <span>Updated</span>
@@ -531,7 +537,7 @@ function onRangeChange(range) {
             ${{ gold.usd_oz }} × {{ spotRateFx().toFixed(2) }} =
             <strong>₹{{ spotQuoteFx(gold).toFixed(2) }}</strong> per troy ounce,
             or <strong>₹{{ spotBasePerGram(gold).toFixed(2) }}</strong> per gram before tax.
-            After {{ DUTY_PERCENT }}% duty and {{ GST_PERCENT }}% GST that becomes
+            After {{ gold.tax_percent ?? '18.45' }}% effective duty and GST that becomes
             <strong>₹{{ spotTaxedPerGram(gold).toFixed(2) }}</strong> per gram and
             <strong>₹{{ spotTaxed10g(gold).toFixed(2) }}</strong> per 10 g —
             ₹{{ spotTaxAmount10g(gold).toFixed(2) }} of that is duty and GST.
@@ -789,8 +795,6 @@ function onRangeChange(range) {
 .calc-section p { margin: 0 0 8px; }
 .calc-constant { color: var(--gold); font-weight: 700; }
 .calc-example { margin: 0 0 8px; }
-.calc-note { margin: 8px 0 0; color: var(--mute); font-size: 11.5px; }
-.calc-note { margin: 8px 0 0; color: var(--mute); font-size: 11.5px; }
 .calc-formulas { margin: 0 0 8px; padding-left: 18px; }
 .calc-formulas li { margin: 2px 0; }
 .calc-formulas code {
@@ -800,7 +804,6 @@ function onRangeChange(range) {
   color: var(--ink);
   font-size: 11px;
 }
-.calc-disclaimer { display: none; }
 
 @media (max-width: 1000px) {
   .dashboard-main { padding: 24px 20px 40px; }

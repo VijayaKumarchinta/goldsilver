@@ -23,8 +23,12 @@ function normalizeQuote(quote) {
     ...quote,
     inr_per_gram: perGram,
     inr_10g: per10g,
-    inr_tax_gram: toNumber(quote.inr_tax_gram),
-    inr_tax_10g: toNumber(quote.inr_tax_10g),
+    // The backend computes the landed price at capture and ships it as
+    // tax_inr_per_gram / tax_inr_per_10g (market/snapshot.ts). Read it rather
+    // than recomputing: the rates are a property of the reading, and a local
+    // multiplier would drift from the prices Telegram delivers.
+    inr_tax_gram: toNumber(quote.tax_inr_per_gram) ?? toNumber(quote.inr_tax_gram),
+    inr_tax_10g: toNumber(quote.tax_inr_per_10g) ?? toNumber(quote.inr_tax_10g),
     tax_percent: toNumber(quote.tax_percent),
     usd_oz: toNumber(quote.usd_oz) ?? toNumber(quote.usd_per_oz),
     close: per10g,
