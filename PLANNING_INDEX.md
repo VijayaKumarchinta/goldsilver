@@ -63,7 +63,7 @@ The stabilisation stage is done and committed. Each item was verified by grep **
 re-running the suites, not by assuming the plan's description was accurate.
 
 | Item | Status | Verified by |
-|---|---|---|
+| --- | --- | --- |
 | 0.4 Remove `providers/ibja.ts` | Done | `grep -ri ibja worker/src` = 0; 113/113 |
 | 0.3 Remove `ASK_DAILY_LIMIT` | Done | 0 refs; 113/113 |
 | 0.7 Drop `pg` deps, fix `jobs.ts` header | Done | 0 refs; 113/113; tsc |
@@ -117,3 +117,53 @@ cd ../frontend && npm run build                 # expect exit 0
 Then, against production (read-only for the Worker, `SELECT` for D1):
 `/health`, `/api/health/ready`, `/api/prices/latest` all 200, and the slot ledger shows the
 expected slots for the last interval — and the new gap monitor does **not** fire.
+
+---
+
+## Stage status: S1–S8 implemented
+
+Work done after the S0 section above. Every stage was committed separately, with
+`npm run typecheck`, `npm test` and (for frontend changes) `npm run build` run before
+each commit. The suite went from 113 to 170 worker tests plus 5 frontend tests.
+
+| Stage | Commit intent | What actually changed |
+|---|---|---|
+| S1 | Hourly slot and calendar-keyed notices | The plan's "hourly duplication" premise was wrong — `enqueueForCadence` already filtered by cadence, so no duplicate jobs existed. The real defect was that the hourly slot sat *inside* the 10-minute change gate, so an unchanged price suppressed the hourly message. Open/close notices are now keyed to `closed_since` and the session start rather than to transition detection, so a skipped tick cannot lose them. |
+| S2 | One delivery path for user-initiated messages | `/price`, the price button and the first `/start` message now save the current live quote as a snapshot and go through the job ledger, with a minute-bucketed slot key so a double tap sends once. `/start` explains an automatic unsubscribe. `/ask` has a best-effort per-isolate throttle, described as such. |
+| S3 | Migration `0005` | `price_alerts` (with a unique key on chat/metal/direction/level and an armed index) plus nullable `subscriptions.threshold_pct`, where NULL means "inherit the global gate". The ambiguous rules — inclusive crossing, already-crossed behaviour, disarming, dedupe — are written in the migration next to the constraint that enforces them. |
+| S4 | Price targets, per-chat thresholds, reachable alerts | The change gate is now per subscriber, so one chat's tolerance cannot suppress another's message. Alerts moved out of the periodic branch and are evaluated on every tick with a fresh snapshot, which is what makes `alerts_only` reachable. `/alert`, `/list`, `/remove` and `/settings threshold` added; a level without a unit is refused. |
+| S5 | Read-only tools | `/ratio`, a pure calculator shared by `/calc` and `GET /api/calc`, and a chart endpoint that returns 400 for an unsupported range instead of silently serving 7D. Verified that messages carry one basis (international spot, explicitly labelled), which was already true. |
+| S6 | Daily bars, digest, honest 1Y | `0006_daily_bars`, rebuilt by the daily trigger for the last seven days *before* retention prunes snapshots. 1Y reads bars and explains itself when there are fewer than 30. The 09:00 IST digest is formatted once and carried in the payload, so two runs cannot describe the same day differently. A failing delivery produces one plain-language notice per hour. |
+| S7 | Rates, group admin, today's range, pause | `GET /api/config` publishes the duty/GST rates actually in force and the dashboard falls back to them instead of a literal. Group `/settings` and `/subscribe` require a chat administrator (a failed lookup counts as no permission). Today's high/low comes from the same aggregation that closes the daily bar. `POST /api/admin/config` (0007 `app_settings`) pauses deliveries with the existing `ADMIN_TOKEN`. |
+| S8 | Platform quality | ECharts is imported module by module: the chart chunk fell from 1,124.7 kB (373.6 kB gzip) to 524.8 kB (177.3 kB gzip), measured from `vite build`. Added `.github/workflows/ci.yml` and frontend tests on Node's built-in runner (no new dependency). |
+
+### Deviations from the plan as written
+
+1. **`daily_bars` is `0006`, not part of `0005`.** `0005` had already been committed and
+   applied when S6 started; editing an applied migration is not safe. Both are additive.
+2. **`app_settings` is `0007`.** The pause switch had nowhere to live, and an environment
+   variable cannot be changed without a redeploy, which defeats the purpose.
+3. **The admin credential is `ADMIN_TOKEN`.** `PLAN.md` §7.3 lists this as an open decision,
+   but the codebase already had `ADMIN_TOKEN` and `adminAllowed` guarding `/api/admin/stats`.
+   Reusing it keeps one credential rather than inventing a second. Change it if you prefer a
+   different scheme.
+4. **`frontend/dist` is committed.** The plan lists a policy decision here; the repository
+   already tracks `dist`, so each frontend change rebuilds it rather than leaving the tree
+   inconsistent.
+
+### Deliberately not done
+
+- **S7.4 — deleting the orphan chat row and four stale jobs.** This is irreversible and the
+  plan requires written sign-off. It was not touched.
+- **Splitting `App.vue`.** It is ~660 lines, but the chart, logs, purity table and header are
+  already separate components. A further split is a large mechanical change whose acceptance
+  ("no visual diff") cannot be checked without looking at the rendered page, so it deserves
+  its own change.
+- **S8.2 — the open §7 decisions.** These need your answers; they are listed below.
+
+### Still open, needing a decision
+
+From `PLAN.md` §7: the 46-hour incident framing; the `/ask` cap (the current limiter is
+in-memory and per isolate); the dashboard credential (implemented as `ADMIN_TOKEN` above);
+the order of the price-targets work (done, but the ordering question stands); the
+`frontend/dist` policy (committed for now); and the IBJA documentation scope.

@@ -237,7 +237,10 @@ async function initChart() {
     chartInstance = null
   }
   if (!echartsModule) {
-    echartsModule = await import('echarts')
+    // The setup module registers only the line chart, grid, tooltip and legend,
+    // so the rest of ECharts is not shipped. It must use static imports there:
+    // a namespace import cannot be tree-shaken.
+    echartsModule = (await import('../composables/echartsSetup.js')).default
   }
   chartInstance = echartsModule.init(el)
   observeSize(el)
