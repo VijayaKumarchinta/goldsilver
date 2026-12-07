@@ -18,9 +18,9 @@ beforeEach(async () => {
 });
 
 describe("S5.3 the chart endpoint refuses an unsupported range", () => {
-  it("returns 400 for 1Y instead of silently serving 7D", async () => {
+  it("returns 400 for an unsupported range instead of silently serving 7D", async () => {
     const response = await handleRequest(
-      new Request("https://example.com/api/prices/chart/1Y"),
+      new Request("https://example.com/api/prices/chart/2Y"),
       workerEnv,
     );
     expect(response.status).toBe(400);

@@ -30,9 +30,14 @@ import {
 import {
   countDeliverable,
   enqueue,
+  enqueueDigest,
   enqueueForCadence,
   type DeliveryGate,
 } from "../queue/jobs.js";
+import { all } from "../db.js";
+import { formatDigestMessage, type DigestBar } from "../format/message.js";
+import { newestSnapshotId } from "../market/store.js";
+import { istDateOf, previousIstDate } from "../market/bars.js";
 import { disarmTargets, findTriggeredTargets, formatTargetReason } from "../market/targets.js";
 import { istParts } from "../time.js";
 
@@ -61,6 +66,8 @@ export interface TickResult {
   slots: string[];
   queued: number;
   alerts: number;
+  /** Digest jobs queued by the 09:00 IST run, 0 on any other tick. */
+  digest?: number;
   /** A slot that was due but skipped because prices had not moved. */
   unchanged?: boolean;
   feedError?: string;
@@ -172,6 +179,12 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
   // z-score or price-target crossing must not wait for an unrelated slot.
   result.alerts = await fanOutAlerts(env, snapshot, now);
 
+  // The digest is a fixed-time summary of a completed day, not of the current
+  // tick, so it does not depend on the periodic slots either.
+  if (ist.hour === DIGEST_HOUR_IST && ist.minute === 0) {
+    result.digest = await fanOutDigest(env, now);
+  }
+
   // Open and close notices are keyed by the calendar boundary, not by whether
   // the previous tick observed the transition. A skipped tick, a cold start or
   // a deploy mid-session therefore cannot suppress or repeat the notice, and
@@ -215,6 +228,33 @@ async function deliver(
   const snapshotId = await saveSnapshot(env, snapshot, kind);
   const queued = await enqueueForCadence(env, cadence, snapshotId, kind, slotKey, now, gate);
   return { snapshotId, queued };
+}
+
+/** 09:00 IST by default; DIGEST_HOUR_IST makes the choice explicit. */
+const DIGEST_HOUR_IST = 9;
+
+async function fanOutDigest(env: Env, now: Date): Promise<number> {
+  const day = istDateOf(now);
+  const yesterday = previousIstDate(day);
+  const slotKey = `digest:${yesterday}`;
+  if (!(await claimSlot(env, slotKey, now))) return 0;
+
+  const rows = await all<DigestBar & { symbol: "XAU" | "XAG" }>(
+    env.DB,
+    `SELECT bar_date, symbol, open_inr_per_gram, high_inr_per_gram, low_inr_per_gram,
+            close_inr_per_gram, samples
+       FROM daily_bars
+      WHERE bar_date = ?`,
+    yesterday,
+  );
+  const gold = rows.find((row) => row.symbol === "XAU") ?? null;
+  const silver = rows.find((row) => row.symbol === "XAG") ?? null;
+
+  const snapshotId = await newestSnapshotId(env);
+  if (!snapshotId) return 0;
+
+  const text = formatDigestMessage({ gold, silver });
+  return enqueueDigest(env, snapshotId, slotKey, { text }, now);
 }
 
 async function fanOutAlerts(env: Env, snapshot: Snapshot, now: Date): Promise<number> {

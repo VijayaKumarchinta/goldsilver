@@ -145,3 +145,46 @@ export function formatAlertMessage(
   lines.push(note().join("\n"));
   return lines.join("\n");
 }
+
+export interface DigestBar {
+  bar_date: string;
+  open_inr_per_gram: number;
+  high_inr_per_gram: number;
+  low_inr_per_gram: number;
+  close_inr_per_gram: number;
+  samples: number;
+}
+
+/**
+ * A completed IST day for both metals, from daily bars rather than a partial
+ * day. Numbers are printed, not regenerated: a digest is a record, so it must
+ * not vary between two runs on the same day.
+ */
+export function formatDigestMessage(bars: { gold: DigestBar | null; silver: DigestBar | null }): string {
+  const day = bars.gold?.bar_date ?? bars.silver?.bar_date ?? "";
+  const lines = [`DAILY DIGEST`, day ? `${day} (IST)` : "No completed day available", ""];
+
+  const section = (name: "GOLD" | "SILVER", bar: DigestBar | null): void => {
+    lines.push(name);
+    if (!bar) {
+      lines.push("No data for this day.");
+      lines.push("");
+      return;
+    }
+    const change = bar.close_inr_per_gram - bar.open_inr_per_gram;
+    const pct = bar.open_inr_per_gram > 0 ? (change / bar.open_inr_per_gram) * 100 : 0;
+    const sign = change >= 0 ? "+" : "-";
+    lines.push(`Open: Rs ${inr(bar.open_inr_per_gram)} /g`);
+    lines.push(`Close: Rs ${inr(bar.close_inr_per_gram)} /g`);
+    lines.push(`High: Rs ${inr(bar.high_inr_per_gram)} /g`);
+    lines.push(`Low: Rs ${inr(bar.low_inr_per_gram)} /g`);
+    lines.push(`Change: ${sign}Rs ${inr(Math.abs(change))} (${sign}${Math.abs(pct).toFixed(2)}%)`);
+    lines.push(`Samples: ${bar.samples}`);
+    lines.push("");
+  };
+
+  section("GOLD", bars.gold);
+  section("SILVER", bars.silver);
+  lines.push("Basis: international spot converted to INR, per gram. Days are IST.");
+  return lines.join("\n").trimEnd();
+}

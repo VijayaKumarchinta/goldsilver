@@ -9,6 +9,7 @@ import { handleRequest } from "./routes.js";
 import { dataTick } from "./automation/tick.js";
 import { dispatchPending } from "./queue/dispatch.js";
 import { batch } from "./db.js";
+import { rebuildDailyBars } from "./market/bars.js";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -26,8 +27,11 @@ export default {
   async scheduled(event: ScheduledController, env: Env): Promise<void> {
     // The daily trigger runs retention; the every-minute trigger runs the loop.
     if (event.cron === "0 0 * * *") {
+      // Bars first: they are derived from snapshots, and retention deletes
+      // snapshots. Pruning before building would leave a permanent hole.
+      const bars = await rebuildDailyBars(env, 7);
       const removed = await maintenance(env);
-      console.log("maintenance", JSON.stringify(removed));
+      console.log("maintenance", JSON.stringify({ bars, ...removed }));
       return;
     }
 

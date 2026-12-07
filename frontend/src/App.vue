@@ -304,6 +304,9 @@ const dataAnnouncement = computed(() => {
 
 const chartSummary = computed(() => {
   if (!chartRows.value.length) {
+    // The backend explains an empty 1Y rather than serving a shorter span; show
+    // its words so the gap is visible instead of looking like a bad chart.
+    if (chart.value?.note) return chart.value.note
     return `No saved gold or silver observations are available for the selected ${chartRange.value} range.`
   }
   const first = chartRows.value[0]
@@ -436,6 +439,7 @@ function onRangeChange(range) {
               <button type="button" :aria-pressed="chartRange === '1D'" aria-label="Last 1 day" title="Last 1 day" @click="onRangeChange('1D')">1D</button>
               <button type="button" :aria-pressed="chartRange === '7D'" aria-label="Last 7 days" title="Last 7 days" @click="onRangeChange('7D')">7D</button>
               <button type="button" :aria-pressed="chartRange === '30D'" aria-label="Last 30 days" title="Last 30 days" @click="onRangeChange('30D')">30D</button>
+              <button type="button" :aria-pressed="chartRange === '1Y'" aria-label="Last year, daily closes" title="Last year, daily closes" @click="onRangeChange('1Y')">1Y</button>
             </div>
           </div>
 

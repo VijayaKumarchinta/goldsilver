@@ -13,6 +13,17 @@ import { verifyCommentary } from "./verifier.js";
 
 const SUPPORTED_PROVIDERS = new Set(["zai", "ollama", "openai_compatible"]);
 
+/**
+ * Plain language, no error text, no status codes: the user cannot act on any of
+ * that, and it can leak internal detail.
+ */
+export const FAILURE_NOTICE = [
+  "We could not deliver your last update. Messages are being retried.",
+  "",
+  "If updates have stopped arriving, send /stop and then /start to restart delivery.",
+  "Your price data is fine; only the delivery is affected.",
+].join("\n");
+
 export interface GeneratedText {
   text: string;
   outcome: "ai_sent" | "ai_fallback";
@@ -79,6 +90,18 @@ export async function generateText(
   // Jobs carry the subscriber's metals; an old or missing payload means both.
   const metals = normalizeMetals(payload.metals);
 
+  // A digest is a record of a completed day. It is formatted once from stored
+  // bars and carried in the payload, so two runs cannot produce two different
+  // accounts of the same day.
+  if (kind === "digest" && typeof payload.text === "string" && payload.text.trim()) {
+    return { text: payload.text, outcome: "ai_fallback" };
+  }
+  // Delivery notices are operational, not market copy: no generated text, and
+  // no internal detail.
+  if (kind === "failure_notice") {
+    return { text: FAILURE_NOTICE, outcome: "ai_fallback" };
+  }
+
   const fallback = (reason: string): GeneratedText => ({
     text:
       kind === "alert" || kind === "price_target"
@@ -127,7 +150,12 @@ async function recordGeneration(
   reason: string | undefined,
   latencyMs: number,
 ): Promise<void> {
-  const purpose = kind === "alert" || kind === "price_target" ? "alert" : "commentary";
+  const purpose =
+    kind === "alert" || kind === "price_target"
+      ? "alert"
+      : kind === "digest"
+        ? "digest"
+        : "commentary";
   try {
     await env.DB.prepare(
       `INSERT INTO ai_generations (slot_key, purpose, outcome, reason, latency_ms, created_at)

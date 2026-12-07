@@ -296,6 +296,43 @@ export async function lastDeliveredPrices(
   return { gold, silver };
 }
 
+/**
+ * Queue the same payload for every subscriber that wants scheduled messages.
+ *
+ * `alerts_only` subscribers are excluded: they chose not to receive a daily
+ * summary. The slot key carries the IST date, so a second run of the same day
+ * cannot send a second digest.
+ */
+export async function enqueueDigest(
+  env: Env,
+  snapshotId: number,
+  slotKey: string,
+  payload: Record<string, unknown>,
+  now: Date = new Date(),
+): Promise<number> {
+  const subscribers = await all<{ chat_id: number }>(
+    env.DB,
+    `SELECT s.chat_id
+       FROM subscriptions s
+       JOIN chats c ON c.chat_id = s.chat_id
+      WHERE s.enabled = 1 AND s.cadence <> 'alerts_only' AND c.status = 'active'
+      ORDER BY s.chat_id`,
+  );
+  if (subscribers.length === 0) return 0;
+
+  const iso = now.toISOString();
+  const body = JSON.stringify(payload);
+  const statements = subscribers.map((sub) => ({
+    sql: `INSERT INTO jobs
+           (chat_id, snapshot_id, kind, slot_key, payload, status, next_attempt_at, created_at, updated_at)
+         VALUES (?, ?, 'digest', ?, ?, 'pending', ?, ?, ?)
+         ON CONFLICT (chat_id, kind, slot_key) DO NOTHING`,
+    params: [sub.chat_id, snapshotId, slotKey, body, iso, iso, iso],
+  }));
+  const { results } = await batch(env.DB, statements);
+  return results.filter((row) => (row.meta?.changes ?? 0) > 0).length;
+}
+
 /** Status of the newest delivery job, so the dashboard can show a failure. */
 export async function lastJobSummary(env: Env) {
   return first<{

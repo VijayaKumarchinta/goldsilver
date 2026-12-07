@@ -207,6 +207,19 @@ export async function feedHealth(env: Env, now: Date = new Date()): Promise<Feed
 }
 
 /** The newest accepted quote as a snapshot, with current market/feed state. */
+/**
+ * Id of the newest stored snapshot. Jobs reference a snapshot even when their
+ * text does not come from one (a digest, a delivery notice), because the ledger
+ * column is not nullable.
+ */
+export async function newestSnapshotId(env: Env): Promise<number | null> {
+  const row = await first<{ id: number }>(
+    env.DB,
+    "SELECT id FROM snapshots ORDER BY captured_at DESC, id DESC LIMIT 1",
+  );
+  return row?.id ?? null;
+}
+
 export async function latestSnapshot(env: Env, now: Date = new Date()): Promise<Snapshot | null> {
   const row = await first<LiveRow>(env.DB, "SELECT * FROM live_quote WHERE id = 1");
   if (!row) return null;

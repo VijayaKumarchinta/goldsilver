@@ -30,6 +30,30 @@ function terminalStatement(env: Env, chatId: number): Array<{ sql: string; param
   ];
 }
 
+/**
+ * Tell a chat that delivery is failing, at most once per hour.
+ *
+ * The hourly bucket in the slot key gives the rate limit through the queue's
+ * own unique constraint, so a long outage produces one notice an hour instead
+ * of one per failed send. The notice is never generated for a notice, so an
+ * outage cannot produce notices about notices.
+ */
+function failureNoticeStatement(
+  job: JobRow,
+  now: Date,
+): { sql: string; params?: unknown[] } | null {
+  if (job.kind === "failure_notice") return null;
+  const bucket = now.toISOString().slice(0, 13);
+  const iso = now.toISOString();
+  return {
+    sql: `INSERT INTO jobs
+            (chat_id, snapshot_id, kind, slot_key, payload, status, next_attempt_at, created_at, updated_at)
+          VALUES (?, ?, 'failure_notice', ?, '{}', 'pending', ?, ?, ?)
+          ON CONFLICT (chat_id, kind, slot_key) DO NOTHING`,
+    params: [job.chat_id, job.snapshot_id, `failure_notice:${job.chat_id}:${bucket}`, iso, iso, iso],
+  };
+}
+
 export async function dispatchPending(env: Env, now: Date = new Date()): Promise<SweepResult> {
   const result: SweepResult = { claimed: 0, sent: 0, retry: 0, failed: 0, dead: 0 };
   if (!env.TELEGRAM_BOT_TOKEN) return result;
@@ -84,12 +108,15 @@ export async function dispatchPending(env: Env, now: Date = new Date()): Promise
       continue;
     }
     if (outcome.terminal) {
+      // The chat cannot receive anything, so it cannot be told either. /start
+      // explains the block when the user comes back.
       statements.push(...terminalStatement(env, job.chat_id));
       result.dead += 1;
-    } else if (job.attempts >= MAX_ATTEMPTS) {
-      result.failed += 1;
     } else {
-      result.retry += 1;
+      if (job.attempts >= MAX_ATTEMPTS) result.failed += 1;
+      else result.retry += 1;
+      const notice = failureNoticeStatement(job, now);
+      if (notice) statements.push(notice);
     }
   }
 
