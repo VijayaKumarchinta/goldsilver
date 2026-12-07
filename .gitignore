@@ -28,3 +28,4 @@ $RECYCLE.BIN/
 frontend-preview.png
 *.log
 .superdesign/tmp/
+.superdesign

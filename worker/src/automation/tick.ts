@@ -30,8 +30,6 @@ import {
 import { enqueue, enqueueForCadence, lastDeliveredPrices } from "../queue/jobs.js";
 import { istParts } from "../time.js";
 
-const MIN_ASK_DAILY = 1;
-const MAX_ASK_DAILY = 500;
 
 function validateStartup(env: Env): void {
   if (env.ANOMALY_Z_THRESHOLD !== undefined) {
@@ -44,12 +42,6 @@ function validateStartup(env: Env): void {
     const parsed = Number(env.SEND_RATE_PER_SEC);
     if (!Number.isFinite(parsed) || parsed <= 0) {
       console.warn("send_rate_invalid", String(env.SEND_RATE_PER_SEC));
-    }
-  }
-  if (env.ASK_DAILY_LIMIT !== undefined) {
-    const parsed = Number(env.ASK_DAILY_LIMIT);
-    if (!Number.isFinite(parsed) || parsed < MIN_ASK_DAILY || parsed > MAX_ASK_DAILY) {
-      console.warn("ask_daily_limit_invalid", String(env.ASK_DAILY_LIMIT));
     }
   }
 }

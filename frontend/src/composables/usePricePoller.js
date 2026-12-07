@@ -52,6 +52,6 @@ if (typeof document !== 'undefined') {
   })
 }
 
-export function useSocket() {
+export function usePricePoller() {
   return { latest, connected, error }
 }

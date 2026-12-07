@@ -45,10 +45,6 @@ export interface Env {
    *  When undefined or 0, rate limiting is disabled (legacy behaviour). */
   SEND_RATE_PER_SEC?: string;
 
-  /** Daily question cap per user for /ask. Default 10.
-   *  When undefined or 0, the cap is disabled. */
-  ASK_DAILY_LIMIT?: string;
-
   /** Anomaly z-score threshold for alerts. Default 2.5.
    *  Already implemented in market/anomaly.ts; this exposes the env var. */
   ANOMALY_Z_THRESHOLD?: string;

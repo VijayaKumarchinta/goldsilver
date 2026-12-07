@@ -1,5 +1,5 @@
 import { ref, onMounted, onUnmounted, shallowRef, watch } from 'vue'
-import { useSocket } from './useSocket'
+import { usePricePoller } from './usePricePoller'
 
 const apiBase = (import.meta.env.VITE_API_BASE || '/api').replace(/\/+$/, '')
 
@@ -10,8 +10,8 @@ function toNumber(value) {
 }
 
 // The REST endpoint reports `gold`/`silver` with a per-10g close, while the
-// socket broadcast reports `metals.XAU`/`metals.XAG` with a per-gram rate.
-// Normalise both into the single quote shape the dashboard renders.
+// poller's `/prices/latest` body reports `metals.XAU`/`metals.XAG` with a
+// per-gram rate. Normalise both into the single quote shape the dashboard renders.
 function normalizeQuote(quote) {
   if (!quote) return null
   const perGram = toNumber(quote.inr_per_gram) ?? toNumber(quote.inr_gram)
@@ -80,10 +80,10 @@ export function useApi() {
   const dataAnnouncement = ref('')
   const marketOpen = ref(false)
   const chartRange = ref('1D')
-  const { latest, connected } = useSocket()
+  const { latest, connected } = usePricePoller()
 
-  // Live updates win over the initial REST snapshot. When a broadcast omits
-  // the feed health block, keep the one we already have.
+  // Live updates win over the initial REST snapshot. When a poll omits the
+  // feed health block, keep the one we already have.
   watch(
     latest,
     (snapshot) => {
@@ -138,18 +138,18 @@ export function useApi() {
       loadPurity(),
     ])
 
-    // The REST snapshot and the socket broadcast are two views of the same
-    // snapshot. Keep the newer prices, but always take the feed-health block:
-    // the socket one may be missing it if the client connected before the
-    // poller's first broadcast.
+    // The REST snapshot and the poller's snapshot are two views of the same
+    // quote. Keep the newer prices, but always take the feed-health block:
+    // a later poll may be missing it if it landed before the first poll
+    // completed.
     if (latestResult.status === 'fulfilled') {
       const snapshot = normalizeSnapshot(latestResult.value)
       if (snapshot) {
-        const socketSnapshot = latest.value ? normalizeSnapshot(latest.value) : null
-        const socketIsNewer = socketSnapshot
-          && snapshotTime(socketSnapshot) > snapshotTime(snapshot)
-        prices.value = socketIsNewer
-          ? { ...socketSnapshot, feed: snapshot.feed ?? socketSnapshot.feed }
+        const polledSnapshot = latest.value ? normalizeSnapshot(latest.value) : null
+        const polledIsNewer = polledSnapshot
+          && snapshotTime(polledSnapshot) > snapshotTime(snapshot)
+        prices.value = polledIsNewer
+          ? { ...polledSnapshot, feed: snapshot.feed ?? polledSnapshot.feed }
           : snapshot
         marketOpen.value = Boolean(prices.value.market_open)
       }
@@ -162,7 +162,7 @@ export function useApi() {
       .find((result) => result.status === 'rejected')
     if (failure) {
       const message = failure.reason?.message || 'Some dashboard data could not be loaded'
-      error.value = connected.value ? message : `Socket disconnected - ${message}`
+      error.value = connected.value ? message : `Price feed unavailable - ${message}`
     }
     loading.value = false
     dataAnnouncement.value = chart.value?.labels?.length ? 'Data loaded' : ''

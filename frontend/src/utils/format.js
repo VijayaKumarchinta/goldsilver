@@ -6,22 +6,10 @@ export function money(amount, decimals = 2) {
   const formatter = decimals === 0 ? enIN0 : enIN2;
   return '₹' + formatter.format(amount);
 }
-
-export function moneyRaw(amount, decimals = 2) {
-  const n = decimals === 0 ? Math.round(amount) : amount;
-  return '₹' + (decimals === 0 ? enIN0.format(Math.round(amount)) : enIN2.format(amount));
-}
-
 export function pct(value) {
   const sign = value >= 0 ? '▲' : '▼';
   return `${sign} ${Math.abs(value).toFixed(2)}%`;
 }
-
-export function pctSigned(value) {
-  const sign = value >= 0 ? '+' : '\u2212';
-  return `${sign}${Math.abs(value).toFixed(2)}%`;
-}
-
 export function formatDate(utcIso) {
   const d = new Date(utcIso);
   return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
@@ -48,38 +36,4 @@ export function formatTime(utcIso) {
     timeZone: 'Asia/Kolkata',
     hour12: false,
   });
-}
-
-export function formatFullDate(utcIso) {
-  const d = new Date(utcIso);
-  return d.toLocaleDateString('en-IN', {
-    weekday: 'short',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'Asia/Kolkata',
-  });
-}
-
-export function formatDayMonth(utcIso) {
-  const d = new Date(utcIso);
-  return d.toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    timeZone: 'Asia/Kolkata',
-  });
-}
-
-export function dayOfWeek(utcIso) {
-  const d = new Date(utcIso);
-  return d.toLocaleDateString('en-IN', {
-    weekday: 'short',
-    timeZone: 'Asia/Kolkata',
-  });
-}
-
-export function isWeekend(utcIso) {
-  const d = new Date(utcIso);
-  const day = d.getUTCDay();
-  return day === 0 || day === 6;
 }

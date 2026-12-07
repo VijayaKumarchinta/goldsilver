@@ -1,7 +1,7 @@
-// The delivery queue. Two rules keep it correct:
-//   1. UNIQUE (chat_id, kind, slot_key) makes enqueue idempotent;
-//   2. PostgreSQL SERIALIZABLE isolation (or UPDATE ... RETURNING) prevents
-//      overlapping claims when using a real DB.
+// The delivery queue. D1/SQLite only; no PostgreSQL.
+//   1. UNIQUE (chat_id, kind, slot_key) makes enqueue idempotent (ON CONFLICT DO NOTHING);
+//   2. claimJobs() claims jobs with a single UPDATE ... RETURNING plus a lease,
+//      which prevents overlapping claims in a single statement.
 // The `attempts` counter is incremented inside the claim, so it always reflects
 // real delivery attempts instead of being written back unchanged.
 
