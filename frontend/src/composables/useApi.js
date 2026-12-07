@@ -80,6 +80,11 @@ export function useApi() {
   const dataAnnouncement = ref('')
   const marketOpen = ref(false)
   const chartRange = ref('1D')
+  // Duty/GST and cadence labels come from the server, so the page cannot
+  // describe rates that differ from the ones baked into the stored prices.
+  const config = ref(null)
+  // Today's open/high/low from stored snapshots, refreshed with the rest.
+  const today = ref(null)
   const { latest, connected } = usePricePoller()
 
   // Live updates win over the initial REST snapshot. When a poll omits the
@@ -118,6 +123,32 @@ export function useApi() {
     }
   }
 
+  async function loadConfig() {
+    return await getJson('/config', 'Config load')
+  }
+
+  async function loadToday() {
+    return await getJson('/prices/today', 'Today high and low')
+  }
+
+  // The admin credential is typed into the dashboard and kept only in this tab.
+  // It is the same ADMIN_TOKEN the API expects; nothing is bundled.
+  async function saveAdminConfig(token, paused) {
+    const response = await fetch(`${apiBase}/admin/config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'X-Admin-Token': token },
+      body: JSON.stringify({ paused }),
+    })
+    if (!response.ok) {
+      const status = response.status
+      throw new Error(
+        status === 403 ? 'Token rejected' : status === 503 ? 'ADMIN_TOKEN is not configured' : `Save failed (${status})`,
+      )
+    }
+    config.value = await response.json()
+    return config.value
+  }
+
   async function loadPurity() {
     try {
       return await getJson('/prices/purity', 'Purity load')
@@ -131,12 +162,15 @@ export function useApi() {
     loading.value = true
     dataAnnouncement.value = 'Loading chart data'
     error.value = null
-    const [latestResult, chartResult, logsResult, purityResult] = await Promise.allSettled([
-      getJson('/prices/latest', 'Price feed'),
-      loadChart(),
-      loadLogs(),
-      loadPurity(),
-    ])
+    const [latestResult, chartResult, logsResult, purityResult, configResult, todayResult] =
+      await Promise.allSettled([
+        getJson('/prices/latest', 'Price feed'),
+        loadChart(),
+        loadLogs(),
+        loadPurity(),
+        loadConfig(),
+        loadToday(),
+      ])
 
     // The REST snapshot and the poller's snapshot are two views of the same
     // quote. Keep the newer prices, but always take the feed-health block:
@@ -157,6 +191,8 @@ export function useApi() {
     if (chartResult.status === 'fulfilled') chart.value = chartResult.value
     if (logsResult.status === 'fulfilled') logsData.value = logsResult.value
     if (purityResult.status === 'fulfilled') purity.value = purityResult.value
+    if (configResult.status === 'fulfilled') config.value = configResult.value
+    if (todayResult.status === 'fulfilled') today.value = todayResult.value
 
     const failure = [latestResult, chartResult, logsResult, purityResult]
       .find((result) => result.status === 'rejected')
@@ -244,6 +280,8 @@ export function useApi() {
   })
 
   return {
+    config,
+    today,
     prices,
     chart,
     logsData,
@@ -254,6 +292,7 @@ export function useApi() {
     chartRange,
     connected,
     loadAll,
+    saveAdminConfig,
     refreshChart,
     dataAnnouncement,
   }

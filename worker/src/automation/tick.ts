@@ -38,6 +38,8 @@ import { all } from "../db.js";
 import { formatDigestMessage, type DigestBar } from "../format/message.js";
 import { newestSnapshotId } from "../market/store.js";
 import { istDateOf, previousIstDate } from "../market/bars.js";
+import { DIGEST_HOUR_IST } from "../config.js";
+import { isPaused } from "../settings.js";
 import { disarmTargets, findTriggeredTargets, formatTargetReason } from "../market/targets.js";
 import { istParts } from "../time.js";
 
@@ -70,6 +72,8 @@ export interface TickResult {
   digest?: number;
   /** A slot that was due but skipped because prices had not moved. */
   unchanged?: boolean;
+  /** Deliveries were held by the operator; nothing was queued. */
+  paused?: boolean;
   feedError?: string;
 }
 
@@ -136,10 +140,15 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
     result.archived = true;
   }
 
+  // An operator pause holds the queue but not the feed: the snapshot is still
+  // stored so the dashboard stays current while no messages go out.
+  const paused = await isPaused(env);
+  if (paused) result.paused = true;
+
   // The 10-minute cadence is gated on a price change, applied per subscriber:
   // each chat's own threshold decides whether it is skipped, so one chat's
   // tolerance cannot suppress another chat's delivery.
-  if (periodicDue && state.status === "OPEN") {
+  if (periodicDue && state.status === "OPEN" && !paused) {
     const gate: DeliveryGate = {
       gold: snapshot.metals.XAU?.inr_per_gram,
       silver: snapshot.metals.XAG?.inr_per_gram,
@@ -177,11 +186,11 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
   // Alerts are event-driven. They are evaluated on every tick that has a fresh
   // snapshot, independent of periodic slots and of the change gate: a plain
   // z-score or price-target crossing must not wait for an unrelated slot.
-  result.alerts = await fanOutAlerts(env, snapshot, now);
+  if (!paused) result.alerts = await fanOutAlerts(env, snapshot, now);
 
   // The digest is a fixed-time summary of a completed day, not of the current
   // tick, so it does not depend on the periodic slots either.
-  if (ist.hour === DIGEST_HOUR_IST && ist.minute === 0) {
+  if (!paused && ist.hour === DIGEST_HOUR_IST && ist.minute === 0) {
     result.digest = await fanOutDigest(env, now);
   }
 
@@ -229,9 +238,6 @@ async function deliver(
   const queued = await enqueueForCadence(env, cadence, snapshotId, kind, slotKey, now, gate);
   return { snapshotId, queued };
 }
-
-/** 09:00 IST by default; DIGEST_HOUR_IST makes the choice explicit. */
-const DIGEST_HOUR_IST = 9;
 
 async function fanOutDigest(env: Env, now: Date): Promise<number> {
   const day = istDateOf(now);

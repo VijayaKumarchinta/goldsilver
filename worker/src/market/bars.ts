@@ -44,10 +44,17 @@ function istDayRange(istDate: string): { start: string; end: string } {
 }
 
 /**
- * Rebuild the bar for one IST date from the snapshots stored for it.
- * Returns the number of rows written (0 when the day has no data).
+ * Open, high, low and close for each metal on one IST date, from the stored
+ * snapshots of that day.
+ *
+ * One implementation for two callers: the completed bar written by the daily
+ * trigger, and today's partial day shown on the dashboard. They cannot disagree
+ * about what a day's high was.
  */
-export async function buildDailyBar(env: Env, istDate: string, now: Date = new Date()): Promise<number> {
+export async function dayAggregates(
+  env: Env,
+  istDate: string,
+): Promise<Map<BarSymbol, Omit<DailyBar, "bar_date" | "symbol">>> {
   const { start, end } = istDayRange(istDate);
   const rows = await all<{ symbol: BarSymbol; inr_per_gram: number }>(
     env.DB,
@@ -59,7 +66,6 @@ export async function buildDailyBar(env: Env, istDate: string, now: Date = new D
     start,
     end,
   );
-  if (rows.length === 0) return 0;
 
   const grouped = new Map<BarSymbol, number[]>();
   for (const row of rows) {
@@ -68,10 +74,31 @@ export async function buildDailyBar(env: Env, istDate: string, now: Date = new D
     grouped.set(row.symbol, list);
   }
 
-  const iso = now.toISOString();
-  let written = 0;
+  const result = new Map<BarSymbol, Omit<DailyBar, "bar_date" | "symbol">>();
   for (const [symbol, prices] of grouped) {
     if (prices.length === 0) continue;
+    result.set(symbol, {
+      open_inr_per_gram: prices[0],
+      high_inr_per_gram: Math.max(...prices),
+      low_inr_per_gram: Math.min(...prices),
+      close_inr_per_gram: prices[prices.length - 1],
+      samples: prices.length,
+    });
+  }
+  return result;
+}
+
+/**
+ * Rebuild the bar for one IST date from the snapshots stored for it.
+ * Returns the number of rows written (0 when the day has no data).
+ */
+export async function buildDailyBar(env: Env, istDate: string, now: Date = new Date()): Promise<number> {
+  const aggregates = await dayAggregates(env, istDate);
+  if (aggregates.size === 0) return 0;
+
+  const iso = now.toISOString();
+  let written = 0;
+  for (const [symbol, bar] of aggregates) {
     await run(
       env.DB,
       `INSERT INTO daily_bars
@@ -87,11 +114,11 @@ export async function buildDailyBar(env: Env, istDate: string, now: Date = new D
          created_at = excluded.created_at`,
       istDate,
       symbol,
-      prices[0],
-      Math.max(...prices),
-      Math.min(...prices),
-      prices[prices.length - 1],
-      prices.length,
+      bar.open_inr_per_gram,
+      bar.high_inr_per_gram,
+      bar.low_inr_per_gram,
+      bar.close_inr_per_gram,
+      bar.samples,
       iso,
     );
     written += 1;
@@ -139,4 +166,27 @@ export async function latestBar(env: Env, symbol: BarSymbol): Promise<DailyBar |
     symbol,
   );
   return rows[0] ?? null;
+}
+
+export interface TodayStats {
+  /** The IST date these figures cover; always today, never a completed bar. */
+  bar_date: string;
+  complete: false;
+  gold: Omit<DailyBar, "bar_date" | "symbol"> | null;
+  silver: Omit<DailyBar, "bar_date" | "symbol"> | null;
+}
+
+/**
+ * Today so far. `complete: false` is explicit so a caller cannot present a
+ * part-day high as the day's final high.
+ */
+export async function todayStats(env: Env, now: Date = new Date()): Promise<TodayStats> {
+  const barDate = istDateOf(now);
+  const aggregates = await dayAggregates(env, barDate);
+  return {
+    bar_date: barDate,
+    complete: false,
+    gold: aggregates.get("XAU") ?? null,
+    silver: aggregates.get("XAG") ?? null,
+  };
 }

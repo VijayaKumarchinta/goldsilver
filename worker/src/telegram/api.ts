@@ -103,6 +103,36 @@ export async function answerCallback(env: Env, callbackId: string, text: string)
   }
 }
 
+/**
+ * Whether a user is an administrator of a group.
+ *
+ * Returns null when Telegram could not be asked. Callers must treat null as
+ * "not permitted": a group's shared settings should not change because a
+ * lookup failed.
+ */
+export async function isChatAdmin(
+  env: Env,
+  chatId: number,
+  userId: number,
+): Promise<boolean | null> {
+  if (!env.TELEGRAM_BOT_TOKEN) return null;
+  try {
+    const response = await fetch(
+      `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getChatMember?chat_id=${encodeURIComponent(String(chatId))}&user_id=${encodeURIComponent(String(userId))}`,
+    );
+    if (!response.ok) return null;
+    const body = (await response.json()) as {
+      ok?: boolean;
+      result?: { status?: string };
+    };
+    if (!body.ok) return null;
+    const status = body.result?.status;
+    return status === "creator" || status === "administrator";
+  } catch {
+    return null;
+  }
+}
+
 export async function getMe(env: Env): Promise<{ ok: boolean; username?: string; error?: string }> {
   if (!env.TELEGRAM_BOT_TOKEN) return { ok: false, error: "token_not_configured" };
   try {

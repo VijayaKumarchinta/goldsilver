@@ -15,7 +15,7 @@ import {
   type TargetDirection,
   type TargetSymbol,
 } from "../market/targets.js";
-import { answerCallback, sendMessage } from "../telegram/api.js";
+import { answerCallback, isChatAdmin, sendMessage } from "../telegram/api.js";
 import {
   getChatStatus,
   getSubscription,
@@ -258,6 +258,21 @@ export async function handleUpdate(env: Env, update: Record<string, any>): Promi
   const command = text.split(/\s+/)[0].split("@")[0].toLowerCase();
   const reply = (body: string, keyboard?: unknown) =>
     sendMessage(env, chatId, body, { markdown: false, keyboard });
+
+  // A group's subscription is shared, so changing it is an admin action. A
+  // lookup that fails counts as "not an admin": shared settings must not change
+  // because Telegram could not be asked.
+  const chatType: string = message.chat.type ?? "private";
+  const isGroup = chatType === "group" || chatType === "supergroup";
+  if (isGroup && (command === "/settings" || command === "/subscribe")) {
+    const senderId = message.from?.id;
+    const allowed =
+      typeof senderId === "number" ? await isChatAdmin(env, chatId, senderId) : false;
+    if (allowed !== true) {
+      await reply("Only a group administrator can change this group's settings.");
+      return;
+    }
+  }
 
   switch (command) {
     case "/start": {

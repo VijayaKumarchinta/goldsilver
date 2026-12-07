@@ -10,6 +10,9 @@ import { activeChatCount, countByCadence } from "./bot/store.js";
 import { marketState, nextUpdateAt, parseHolidays } from "./market/calendar.js";
 import { chartHistory, CHART_RANGES } from "./market/history.js";
 import { calculate, GRAMS_PER_UNIT, isPurity, isWeightUnit } from "./market/calc.js";
+import { appConfig } from "./config.js";
+import { setPaused } from "./settings.js";
+import { todayStats } from "./market/bars.js";
 import { purityRows } from "./market/purity.js";
 import type { Snapshot } from "./market/snapshot.js";
 import { feedHealth, latestSnapshot } from "./market/store.js";
@@ -74,6 +77,35 @@ async function deliveryStatus(env: Env) {
     last_periodic_error: redact(env, lastJob?.last_error ?? null),
     last_periodic_sent_at: lastSent,
   };
+}
+
+/**
+ * POST /api/admin/config  {"paused": true}
+ *
+ * The token is the existing ADMIN_TOKEN, so the dashboard and /api/admin/stats
+ * are protected by one credential rather than two. An unset token means the
+ * endpoint is off, not open.
+ */
+async function adminConfig(env: Env, request: Request): Promise<Response> {
+  const allowed = adminAllowed(env, request);
+  if (allowed === "unconfigured") return json(env, { error: "ADMIN_TOKEN is not configured" }, 503, request);
+  if (!allowed) return json(env, { error: "forbidden" }, 403, request);
+
+  let body: { paused?: unknown };
+  try {
+    body = (await request.json()) as { paused?: unknown };
+  } catch {
+    return json(env, { error: "invalid_json" }, 400, request);
+  }
+
+  if (body.paused !== undefined) {
+    if (typeof body.paused !== "boolean") {
+      return json(env, { error: "paused must be true or false" }, 400, request);
+    }
+    await setPaused(env, body.paused);
+  }
+
+  return json(env, await appConfig(env), 200, request);
 }
 
 /**
@@ -387,8 +419,18 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
         if (path === "/api/calc" || path === "/calc") {
           return jewelleryCalc(env, request);
         }
+        if (path === "/api/config" || path === "/config") {
+          return jsonWithCors(await appConfig(env));
+        }
+        if (path === "/api/prices/today" || path === "/prices/today") {
+          return jsonWithCors(await todayStats(env));
+        }
         return jsonWithCors({ error: "not found" }, 404);
     }
+  }
+
+  if (request.method === "POST" && path === "/api/admin/config") {
+    return adminConfig(env, request);
   }
 
   if (request.method === "POST" && path === "/api/telegram/webhook") {

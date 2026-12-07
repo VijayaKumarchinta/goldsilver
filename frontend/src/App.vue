@@ -7,7 +7,7 @@ import PurityTable from './components/PurityTable.vue'
 import { useApi } from './composables/useApi'
 import { money } from './utils/format.js'
 
-const { prices, chart, logsData, purity, marketOpen, loading, error, refreshChart } = useApi()
+const { config, today, prices, chart, logsData, purity, marketOpen, loading, error, refreshChart, saveAdminConfig } = useApi()
 const chartRange = ref('1D')
 
 function parseDate(value) {
@@ -208,12 +208,55 @@ function spotBasePerGram(quote) {
 }
 
 // The backend stores the compounded levy as one effective percentage
-// (tax_percent = 1 + duty% x (1 + GST%)), so the example must use that
-// number rather than a hardcoded 15/3 pair.
+// (tax_percent = (1 + duty%) x (1 + GST%) - 1), so the example uses that number
+// rather than a hardcoded rate pair. /api/config supplies the fallback for a
+// reading that predates the tax columns, so even then the page reflects this
+// deployment's rates.
 function effectiveTaxRate(quote) {
   const rate = toNumber(quote?.tax_percent)
-  return rate != null && rate >= 0 ? rate / 100 : 0.1845
+  if (rate != null && rate >= 0) return rate / 100
+  const fallback = toNumber(config.value?.effective_tax_percent?.gold)
+  return fallback != null ? fallback / 100 : 0
 }
+
+// Operator controls: the token is never bundled and never persisted here.
+const adminToken = ref('')
+const adminNote = ref('')
+const adminBusy = ref(false)
+
+async function togglePause(next) {
+  if (!adminToken.value) {
+    adminNote.value = 'Enter the admin token first.'
+    return
+  }
+  adminBusy.value = true
+  adminNote.value = ''
+  try {
+    const updated = await saveAdminConfig(adminToken.value, next)
+    adminNote.value = updated?.paused ? 'Deliveries paused.' : 'Deliveries resumed.'
+  } catch (e) {
+    adminNote.value = e?.message ?? 'Save failed'
+  } finally {
+    adminBusy.value = false
+  }
+}
+
+// Low and high so far today, from the same aggregation that closes the daily
+// bar. The backend marks the day incomplete, so the label says "so far" rather
+// than presenting a part-day range as the final one.
+function todayRange(metal) {
+  const bar = today.value?.[metal]
+  const low = toNumber(bar?.low_inr_per_gram)
+  const high = toNumber(bar?.high_inr_per_gram)
+  if (low == null || high == null) return null
+  return `Today so far: ₹${money(low)} - ₹${money(high)} per g`
+}
+
+const goldTaxPercent = computed(() => {
+  const fromQuote = toNumber(gold.value?.tax_percent)
+  if (fromQuote != null) return fromQuote
+  return toNumber(config.value?.effective_tax_percent?.gold)
+})
 
 function spotTaxedPerGram(quote) {
   const base = spotBasePerGram(quote)
@@ -397,6 +440,7 @@ function onRangeChange(range) {
             <span>Change today</span>
             <strong>{{ changeLabel(gold) }}</strong>
           </div>
+          <p class="quote-hint" v-if="todayRange('gold')">{{ todayRange('gold') }}</p>
         </article>
 
         <article class="quote-card silver-quote">
@@ -423,6 +467,7 @@ function onRangeChange(range) {
             <span>Change today</span>
             <strong>{{ changeLabel(silver) }}</strong>
           </div>
+          <p class="quote-hint" v-if="todayRange('silver')">{{ todayRange('silver') }}</p>
         </article>
       </section>
 
@@ -541,7 +586,7 @@ function onRangeChange(range) {
             ${{ gold.usd_oz }} × {{ spotRateFx().toFixed(2) }} =
             <strong>₹{{ spotQuoteFx(gold).toFixed(2) }}</strong> per troy ounce,
             or <strong>₹{{ spotBasePerGram(gold).toFixed(2) }}</strong> per gram before tax.
-            After {{ gold.tax_percent ?? '18.45' }}% effective duty and GST that becomes
+            After {{ goldTaxPercent ?? 0 }}% effective duty and GST that becomes
             <strong>₹{{ spotTaxedPerGram(gold).toFixed(2) }}</strong> per gram and
             <strong>₹{{ spotTaxed10g(gold).toFixed(2) }}</strong> per 10 g —
             ₹{{ spotTaxAmount10g(gold).toFixed(2) }} of that is duty and GST.
@@ -549,12 +594,33 @@ function onRangeChange(range) {
         </p>
 
         <p class="calc-note">
-          Making charges, dealer premiums and local premiums are not included. The duty
-          and GST rates above are the rates in force for this reading and can change.
+          Current rates: import duty {{ config?.tax?.gold_duty_percent ?? '-' }}% on gold and
+          {{ config?.tax?.silver_duty_percent ?? '-' }}% on silver, with
+          {{ config?.tax?.gst_percent ?? '-' }}% GST charged on the duty-paid value.
+          Making charges, dealer premiums and local premiums are not included. The rates
+          above are the ones in force for this reading and can change.
         </p>
       </section>
 
       
+      <section class="calc-section" aria-labelledby="operator-title">
+        <h2 id="operator-title">Operator</h2>
+        <p class="calc-note">
+          Pausing holds the message queue; prices keep updating. The token is the
+          server's ADMIN_TOKEN and is not stored by this page.
+        </p>
+        <p>
+          <label for="admin-token">Admin token</label>
+          <input id="admin-token" v-model="adminToken" type="password" autocomplete="off" />
+        </p>
+        <p>
+          <button type="button" :disabled="adminBusy" @click="togglePause(!config?.paused)">
+            {{ config?.paused ? 'Resume deliveries' : 'Pause deliveries' }}
+          </button>
+          <span role="status">{{ adminNote }}</span>
+        </p>
+        <p class="calc-note">{{ config?.paused ? 'Deliveries are currently paused.' : 'Deliveries are running.' }}</p>
+      </section>
     </main>
   </div>
 </template>
