@@ -41,6 +41,16 @@ export async function upsertChat(
   );
 }
 
+/** Current chat status, so /start can explain an automatic block. */
+export async function getChatStatus(env: Env, chatId: number): Promise<string | null> {
+  const row = await first<{ status: string | null }>(
+    env.DB,
+    "SELECT status FROM chats WHERE chat_id = ?",
+    chatId,
+  );
+  return row?.status ?? null;
+}
+
 export async function setChatStatus(env: Env, chatId: number, status: string): Promise<void> {
   await run(
     env.DB,

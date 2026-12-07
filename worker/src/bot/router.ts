@@ -3,10 +3,13 @@
 // sync, which is what made the Python callbacks unreachable.
 
 import type { Env } from "../env.js";
-import { latestSnapshot } from "../market/store.js";
-import { formatPriceMessage } from "../format/message.js";
+import { latestSnapshot, saveSnapshot } from "../market/store.js";
+import { enqueue } from "../queue/jobs.js";
+import { dispatchPending } from "../queue/dispatch.js";
+import { istParts } from "../time.js";
 import { answerCallback, sendMessage } from "../telegram/api.js";
 import {
+  getChatStatus,
   getSubscription,
   reactivate,
   setChatStatus,
@@ -89,6 +92,42 @@ function mainKeyboard() {
   };
 }
 
+/**
+ * User-initiated prices go through the job ledger, the same as scheduled ones,
+ * so they are logged, retried and rate-limited. The slot key is bucketed by the
+ * minute: a double-clicked /price collapses into one job instead of two sends.
+ */
+async function sendPriceViaLedger(
+  env: Env,
+  chatId: number,
+  metals: string[],
+  slotKey: string,
+): Promise<"queued" | "duplicate" | "no_price"> {
+  // Build the snapshot from the live quote at request time and store it, so a
+  // user asking "/price" never receives the last scheduled snapshot (which can
+  // be minutes old, or from before the market closed).
+  const snapshot = await latestSnapshot(env, new Date());
+  if (!snapshot) return "no_price";
+  const snapshotId = await saveSnapshot(env, snapshot, "user_request");
+  const queued = await enqueue(env, {
+    chatId,
+    snapshotId,
+    kind: "user_request",
+    slotKey,
+    payload: { metals },
+    now: new Date(),
+  });
+  if (!queued) return "duplicate";
+  // Deliver immediately so "/price" still means "right now"; the sweep is
+  // idempotent and would send this job on the next cron tick anyway.
+  try {
+    await dispatchPending(env);
+  } catch {
+    // The job stays pending and the next cron tick delivers it.
+  }
+  return "queued";
+}
+
 /** Registering the update id makes a Telegram retry a no-op. */
 async function firstDelivery(env: Env, updateId: number): Promise<boolean> {
   const result = await env.DB.prepare(
@@ -136,6 +175,9 @@ export async function handleUpdate(env: Env, update: Record<string, any>): Promi
 
   switch (command) {
     case "/start": {
+      // The queue disables a subscription when delivery fails permanently. Say
+      // so rather than silently re-enabling and pretending nothing happened.
+      const wasBlocked = (await getChatStatus(env, chatId)) === "blocked";
       await reactivate(env, chatId);
       let sub = await getSubscription(env, chatId);
       if (!sub) {
@@ -160,7 +202,19 @@ export async function handleUpdate(env: Env, update: Record<string, any>): Promi
       // generic "gold and silver", so a returning user sees the truth.
       const metals: MetalName[] = sub?.metals?.length ? (sub.metals as MetalName[]) : ["gold", "silver"];
       const cadence = sub?.cadence ?? "hourly";
-      await reply(welcomeText(metals, CADENCE_LABEL[cadence] ?? cadence), mainKeyboard());
+      const note = wasBlocked
+        ? "\n\nYou had been unsubscribed automatically because delivery failed. You are subscribed again now."
+        : "";
+      await reply(
+        welcomeText(metals, CADENCE_LABEL[cadence] ?? cadence) + note,
+        mainKeyboard(),
+      );
+      // A new subscriber used to wait up to an hour for the first message and
+      // had no confirmation the bot worked. Send one price through the ledger,
+      // once per IST day per chat so repeated /start does not spam.
+      const ist = istParts(new Date());
+      const day = `${ist.year}-${String(ist.month).padStart(2, "0")}-${String(ist.day).padStart(2, "0")}`;
+      await sendPriceViaLedger(env, chatId, metals, `first_price:${chatId}:${day}`);
       return;
     }
     case "/subscribe": {
@@ -188,19 +242,19 @@ export async function handleUpdate(env: Env, update: Record<string, any>): Promi
       return;
     }
     case "/price": {
-      const snapshot = await latestSnapshot(env);
-      if (!snapshot) {
-        await reply("No price data yet. The feed updates once a minute, please try again shortly.");
-        return;
-      }
-      const sent = await sendMessage(
+      const minute = Math.floor(Date.now() / 60_000);
+      const outcome = await sendPriceViaLedger(
         env,
         chatId,
-        formatPriceMessage(snapshot, "periodic_update", { metals: await metalsOf(env, chatId) }),
-        // Price messages are plain text with no parse_mode.
-        { markdown: false },
+        await metalsOf(env, chatId),
+        `user_request:${chatId}:${minute}`,
       );
-      if (!sent.ok) await reply("Prices are temporarily unavailable. Please try again shortly.");
+      if (outcome === "no_price") {
+        await reply("No price data yet. The feed updates once a minute, please try again shortly.");
+      } else if (outcome === "duplicate") {
+        // A second tap in the same minute: the first request is already sending.
+        await reply("Already sending the latest price — one moment.");
+      }
       return;
     }
     case "/settings": {
@@ -228,6 +282,10 @@ export async function handleUpdate(env: Env, update: Record<string, any>): Promi
       const question = text.slice(4).trim();
       if (!question) {
         await reply("Ask a question after /ask, for example: /ask gold price today");
+        return;
+      }
+      if (!askAllowed(chatId, Date.now())) {
+        await reply("Please wait a moment before asking again.");
         return;
       }
       await sendMessage(env, chatId, await answerQuestion(env, question), { markdown: false });
@@ -259,17 +317,15 @@ async function handleCallback(env: Env, callback: Record<string, any>): Promise<
     sendMessage(env, chatId, body, { markdown: false, keyboard });
 
   if (data === "price") {
-    const snapshot = await latestSnapshot(env);
-    if (snapshot) {
-      await sendMessage(
-        env,
-        chatId,
-        formatPriceMessage(snapshot, "periodic_update", { metals: await metalsOf(env, chatId) }),
-        { markdown: false },
-      );
-    } else {
-      await reply("No price data yet.");
-    }
+    const minute = Math.floor(Date.now() / 60_000);
+    const outcome = await sendPriceViaLedger(
+      env,
+      chatId,
+      await metalsOf(env, chatId),
+      `user_request:${chatId}:${minute}`,
+    );
+    if (outcome === "no_price") await reply("No price data yet.");
+    if (outcome === "duplicate") await reply("Already sending the latest price — one moment.");
   } else if (data === "settings") {
     await reply(await settingsText(env, chatId), settingsKeyboard());
   } else if (data === "help") {
@@ -392,6 +448,24 @@ function helpText(language: string): string {
     "",
     "Prices are INR per gram and per 10g, from global spot markets.",
   ].join("\n");
+}
+
+// Best-effort per-isolate throttle for /ask. It is not durable state: a
+// durable limiter needs the schema change planned for alerts, and a weak
+// in-memory bound is better than pretending there is a daily cap.
+const ASK_WINDOW_MS = 60_000;
+const ASK_LIMIT = 10;
+const askHits = new Map<number, number[]>();
+
+function askAllowed(chatId: number, now: number): boolean {
+  const recent = (askHits.get(chatId) ?? []).filter((at) => now - at < ASK_WINDOW_MS);
+  if (recent.length >= ASK_LIMIT) {
+    askHits.set(chatId, recent);
+    return false;
+  }
+  recent.push(now);
+  askHits.set(chatId, recent);
+  return true;
 }
 
 /** Keyword intent routing over the stored-price queries. */
