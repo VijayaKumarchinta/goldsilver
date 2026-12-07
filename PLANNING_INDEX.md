@@ -1,5 +1,12 @@
 # What is in the plan, and which file owns what
 
+> **STATUS: COMPLETE — 2026-12-07.** Stages S0–S8 of `PLAN.md` §13 are implemented and
+> committed (`826b0d6` … `338e69b`). Migrations `0005`–`0007` are applied to production D1;
+> the new Worker and dashboard are **not yet deployed**. The stage record, the deviations,
+> the closed §7 decisions and the four backlog items that are not done are below and in
+> `IMPLEMENTATION_REPORT.md`, which also carries the deployment checklist and verification
+> evidence. Do not start a new phase plan from this file — read the report first.
+
 There are several documents in this repo that describe the same work from different angles.
 This file is the map so nobody starts reading the wrong one, or builds the same thing twice.
 
@@ -18,6 +25,7 @@ execution is `PLAN.md` §13. Do not create a competing phase plan.
 | `PLAN.md` | 946 lines | **The plan**: findings, features, build order, S0–S8, frontend review | — |
 | `FRONTEND_DESIGN.md` | 379 lines | Visual design and UI behaviour of the dashboard | Worker work |
 | `ZIP_CONTENTS.md` | 71 lines | The contents of the review package | Current state |
+| `IMPLEMENTATION_REPORT.md` | — | **Current state**: what shipped, what did not, the verification evidence, and the deployment checklist | Future planning |
 | `OVERVIEW.md` | 43 lines | Orientation only | — |
 
 `README.md` §5.3 and §10.x describe features that do **not** exist yet. `REVIEW.md` B3/B4 record
