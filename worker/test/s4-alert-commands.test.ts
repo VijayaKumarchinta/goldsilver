@@ -69,8 +69,8 @@ describe("S4.5 /alert states and honours its unit", () => {
       .prepare("SELECT symbol, direction, level_inr_per_gram FROM price_alerts WHERE chat_id = 1001")
       .first<{ symbol: string; direction: string; level_inr_per_gram: number }>();
     expect(row).toEqual({ symbol: "XAU", direction: "above", level_inr_per_gram: 15500 });
-    expect(text).toContain("per gram");
-    expect(text).toContain("per 10 g");
+    expect(text).toContain("/g");
+    expect(text).toContain("/10g");
   });
 
   it("refuses a level with no unit instead of guessing", async () => {
