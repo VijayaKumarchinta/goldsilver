@@ -12,6 +12,12 @@ converted from the international USD/oz quote at the current USD/INR rate.
 Everything runs on Cloudflare free tiers: one Worker, one D1 database, one Pages
 project, two cron triggers.
 
+## Deployed instance
+
+- Dashboard: <https://goldbot-dashboard-dep.pages.dev>
+- API: <https://goldbot-api.vijayakumar-chinta15.workers.dev>
+- Telegram bot: [@goldsilvebot](https://t.me/goldsilvebot?start=web)
+
 ## What the bot sends
 
 | Mode | When |
@@ -85,8 +91,8 @@ Dashboard:
 ```bash
 cd frontend
 npm install
-VITE_API_BASE=https://goldbot-api.<sub>.workers.dev/api \
-VITE_TELEGRAM_BOT=<bot_username_without_at> \
+VITE_API_BASE=https://goldbot-api.vijayakumar-chinta15.workers.dev/api \
+VITE_TELEGRAM_BOT=goldsilvebot \
   npm run build
 ```
 
