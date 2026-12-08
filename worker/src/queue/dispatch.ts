@@ -10,6 +10,7 @@ import { parseHolidays } from "../market/calendar.js";
 import { latestBar, todayStats, type TodayStats } from "../market/bars.js";
 import { loadSnapshot, refreshSnapshot, type Snapshot } from "../market/store.js";
 import { isPaused } from "../settings.js";
+import { taxRates } from "../market/tax.js";
 import { sendMessage, type SendOutcome } from "../telegram/api.js";
 import {
   formatAlertMessage,
@@ -105,26 +106,33 @@ export async function dispatchPending(env: Env, now: Date = new Date()): Promise
         ? payload.reason
         : "Price move detected";
     const symbol = typeof payload.symbol === "string" ? payload.symbol : undefined;
+    const marketStatus = snapshot.market.status as "OPEN" | "CLOSED" | "BREAK" | undefined;
+    const rates = taxRates(env);
 
     let text: string;
     switch (job.kind) {
       case "alert":
-        text = formatAlertMessage(reason, snapshot, { symbol, next_update });
+        text = formatAlertMessage(reason, snapshot, { symbol, next_update, marketStatus, nextOpenAt: snapshot.market.next_open_at, closedReason: snapshot.market.closed_reason });
         break;
       case "price_target":
-        text = formatTargetMessage(reason, { next_update });
+        text = formatTargetMessage(reason, { next_update, marketStatus, nextOpenAt: snapshot.market.next_open_at, closedReason: snapshot.market.closed_reason });
         break;
       case "daily_morning":
-        text = formatMorningMessage(snapshot, { metals, next_update, previous_close: previousClose });
+        text = formatMorningMessage(snapshot, { metals, next_update, previous_close: previousClose, marketStatus, nextOpenAt: snapshot.market.next_open_at, closedReason: snapshot.market.closed_reason,           tax: { duty: { gold: rates.gold_duty_percent, silver: rates.silver_duty_percent }, gst: rates.gst_percent }, sendHourIst: 9 });
         break;
       case "daily_evening":
         text = formatEveningMessage(snapshot, eveningStats ?? { bar_date: "", complete: false, gold: null, silver: null }, {
           metals,
           next_update,
+          marketStatus,
+          nextOpenAt: snapshot.market.next_open_at,
+          closedReason: snapshot.market.closed_reason,
+          tax: { duty: { gold: rates.gold_duty_percent, silver: rates.silver_duty_percent }, gst: rates.gst_percent },
+          sendHourIst: 23,
         });
         break;
       default:
-        text = formatPriceMessage(snapshot, job.kind, { metals, next_update });
+        text = formatPriceMessage(snapshot, job.kind, { metals, next_update, marketStatus, nextOpenAt: snapshot.market.next_open_at, closedReason: snapshot.market.closed_reason, tax: { duty: { gold: rates.gold_duty_percent, silver: rates.silver_duty_percent }, gst: rates.gst_percent }, sendHourIst: now.getHours() });
     }
 
     // Plain text only: no parse_mode, so Telegram cannot reject the body for

@@ -8,6 +8,7 @@ import { all, first, run, batch } from "../db.js";
 import { num } from "../env.js";
 import type { Env } from "../env.js";
 import type { Quote } from "../providers/gold.js";
+import { istDateOf } from "../market/bars.js";
 import { istHourInstant } from "../time.js";
 import { marketState, nextUpdateAt, parseHolidays, type FeedStatus } from "./calendar.js";
 import { applyTax, taxRates, type TaxRates } from "./tax.js";
@@ -389,21 +390,27 @@ export async function saveSnapshot(
     throw new Error("snapshot_insert_failed");
   }
 
+  const rates = taxRates(env);
   const statements: Array<{ sql: string; params?: unknown[] }> = [];
   for (const symbol of ["XAU", "XAG"] as const) {
     const metal = snapshot.metals[symbol];
     if (!metal) continue;
+    const duty = symbol === "XAU" ? rates.gold_duty_percent : rates.silver_duty_percent;
     statements.push({
       sql: `INSERT INTO metal_prices
              (snapshot_id, symbol, usd_per_oz, inr_per_gram, inr_per_10g,
+              tax_inr_per_gram, tax_inr_per_10g, tax_percent,
               provider, provider_updated_at, feed_status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       params: [
         inserted.id,
         symbol,
         metal.usd_per_oz,
         metal.inr_per_gram,
         metal.inr_per_10g,
+        metal.tax_inr_per_gram,
+        metal.tax_inr_per_10g,
+        metal.tax_percent,
         metal.source,
         metal.updated_at,
         metal.feed_status,
@@ -490,15 +497,36 @@ export async function loadSnapshot(env: Env, snapshotId: number): Promise<Snapsh
     feed_status: feedStatus,
   };
 
+  // The day's open (first snapshot of the IST day) is needed for the change
+  // arrow in price messages. It is not stored in the metal_prices table, so we
+  // recompute it from the day's snapshots via todayOpen().
+  const captureDate = istDateOf(new Date(head.captured_at));
+  const dayOpens = await todayOpen(env.DB, new Date(head.captured_at));
+
+  // Configured tax rates for fallback computation. Old rows written before the
+  // tax migration have NULL tax fields; we recompute them from the spot price
+  // and the current configured rates rather than delivering zero values.
+  const rates = taxRates(env);
+
   for (const row of metals) {
     const metalFeed = (row.feed_status ?? feedStatus) as FeedStatus;
+    const openPer10g = dayOpens[row.symbol] !== undefined ? dayOpens[row.symbol]! * 10 : null;
+    const symbol = row.symbol;
+    const duty = symbol === "XAU" ? rates.gold_duty_percent : rates.silver_duty_percent;
+    // Use the fx_rate from the snapshot's fx field if available, else the FX rate
+    // stored with this snapshot. Fall back to recomputing the tax from spot when
+    // the stored tax fields are NULL (rows written before the tax migration),
+    // to avoid delivering "Landed ₹0.00" or "... = 0%" to users.
+    const fxRate = snapshot.fx.USD_INR;
+    const fallback = applyTax(row.usd_per_oz, fxRate, duty, rates.gst_percent);
     snapshot.metals[row.symbol] = {
       usd_per_oz: row.usd_per_oz,
       inr_per_gram: row.inr_per_gram,
       inr_per_10g: row.inr_per_10g ?? Math.round(row.inr_per_gram * 1000) / 100,
-      tax_inr_per_gram: row.tax_inr_per_gram ?? 0,
-      tax_inr_per_10g: row.tax_inr_per_10g ?? 0,
-      tax_percent: row.tax_percent ?? 0,
+      tax_inr_per_gram: row.tax_inr_per_gram ?? fallback.tax_inr_per_gram,
+      tax_inr_per_10g: row.tax_inr_per_10g ?? fallback.tax_inr_per_10g,
+      tax_percent: row.tax_percent ?? fallback.tax_percent,
+      open_per_10g: openPer10g,
       updated_at: row.provider_updated_at,
       retrieved_at: head.captured_at,
       source: row.provider,
