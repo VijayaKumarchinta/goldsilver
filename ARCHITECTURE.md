@@ -12,48 +12,43 @@ one-page dashboard.
 
 ---
 
-## 0. Current behaviour (verified) and the corrections this plan makes
+## 0. Current behaviour (verified)
 
-Verified by reading `automation/tick.ts`, `format/message.ts`, `ai/generator.ts`, `queue/jobs.ts`,
-`queue/dispatch.ts`, `bot/router.ts`, `routes.ts`, `config.ts`, `wrangler.toml` and the frontend.
-`npm run typecheck` and `npm test` pass in `worker/` (29 files, 188 tests).
+Verified against the code on 8 December 2026. `npm run typecheck` and `npm test` pass in `worker/`
+(18 files, 108 tests); `npm test` and `vite build` pass in `frontend/` (15 tests).
 
-- **Messages** print a title, a market-status block (status, date, time), **four** lines per metal
-  (`INTERNATIONAL GOLD`, `USD/oz`, `INR/gram`, `INR/10g`), a currency line, `Next update:` and a 5-line
-  `Note:` block. The earlier plans said "3 lines per metal"; the code prints four.
-- `Next update:` currently comes from `snapshot.market.next_update_at`, which is the feed's next
-  **check** (`UPDATE_INTERVAL_MINUTES=10`), not the next message. `Next open:` is appended while the
-  market is not `OPEN`. The cadence-based label in section 3.3 is implemented; the old fallback remains
-  for callers that do not supply a label.
-- `open_close` notices fire on **every** `marketState().status !== "OPEN"` boundary, and `BREAK` counts as
-  not open. Subscribers get a "market closed" notice at the daily 17:00 ET break (about 03:30 IST in
-  winter) and again at weekends. The open/close branch has **no** `paused` guard.
-- A `10m` subscriber receives a message at every 10-minute boundary **when the price changed**
-  (`MIN_PRICE_CHANGE_PERCENT=0` means any change); `hourly` sends on the hour while `OPEN`, about 23 a day.
-- The hourly send sits *inside* the `periodicDue && OPEN` block, so it only runs while the 10-minute path
-  is active. Removing `10m` requires moving it.
-- `/start` creates new chats with cadence **`hourly`**, not `open_close`/`daily`. The plan changes the
+- **Messages** are plain text with no `parse_mode`. Each price body prints a title, the two metal lines
+  (emoji + label + per-10g price + change), a timestamp line, and a `Next update:` line computed from the
+  chat's cadence. Alert and target messages carry their own reason line plus the same `Next update:` line.
+- `Next update:` comes from `nextSendLabel(cadence, now, { paused, holidays })` in `config.ts`. It walks
+  the fixed IST slots (09:00 / 23:00 daily, on-the-hour 08:00–22:00 hourly) and is **not**
+  `snapshot.market.next_update_at` (which is the feed check interval). The line is omitted for an unknown
+  cadence rather than printed wrong.
+- Scheduled sends are guarded by `isPaused()` everywhere: the tick returns early with `paused: true` and
+  queues nothing; the dispatcher also reads `paused` when computing labels.
+- Three cadences: `daily` (09:00 and 23:00 IST, skipped on CLOSED days — weekends and holidays),
+  `hourly` (on the hour, 08:00–22:00 IST while OPEN), `alerts_only` (big moves + price targets). New chats
   default to `daily`.
-- Alerts today are z-score based (`ANOMALY_Z_THRESHOLD`, default 2.5, per-chat `alert_z` overrides) and go
-  to `alerts_only` subscribers only, at most once per metal per UTC hour.
-- A daily digest is built at 09:00 IST from yesterday's `daily_bars` and sent as preformatted text.
-- `GET /api/logs` is public; usernames and chat ids are added only with `X-Admin-Token`. Both prefixed and
-  unprefixed route pairs are served (`/prices/latest` and `/api/prices/latest`).
-- `CHART_RANGES` includes `1Y`; the frontend offers it. The dashboard has **four** `aria-live` regions
-  (three page-level plus one chart summary), not three. `useApi.js` refreshes the chart **and** the feed
-  block every 5 minutes, and the delivery log every 60 seconds.
-- `App.vue` is about 30 KB and `style.css` about 15 KB; dead selectors (`.metric-card`, `.grid.two`,
-  `.track`, `.seg`, `.srch`, `.greeting`) are present. "Today so far" renders `₹₹` because `money()`
-  already adds `₹`.
-- `worker/README.md` has drifted: it documents `FEED_STALE_SECONDS` with default `300` (the code reads it
-  only as a deprecated alias of `MARKET_DATA_STALE_SECONDS`, default `180`), lists a nonexistent
-  `/api/prices/history`, and names the chart route `:symbol` when it is `:range`.
-- The `REVIEW/` folder and the seven review documents referenced by the earlier plans are gone from this
-  checkout, so the plan no longer instructs you to delete them.
-- Untracked/ignored build and tool folders (`node_modules`, `dist`, `.venv`, caches, `.wrangler`, `.git`)
-  are excluded from all counts.
+- Alerts are a 1% move in 60 minutes (`market/moves.ts`), max one per metal per hour, sent to
+  `alerts_only` subscribers only. Price targets (`/alert gold above 155000 per10g`) are unchanged: fire
+  once, exempt from quiet hours and the daily cap.
+- No daily digest. The 09:00 message compares against yesterday's close (from `daily_bars`);
+  the 23:00 message shows today's open/high/low/current (from `todayStats`).
+- `GET /api/logs` requires `X-Admin-Token` (same credential as `/api/admin/stats` and
+  `/api/admin/config`). Both prefixed and unprefixed route pairs are served.
+- `CHART_RANGES = ["1D", "7D", "30D"]`; `1Y` is removed. The dashboard has one `aria-live` region for
+  feed-state changes. `useApi.js` refreshes the chart and `/prices/today` every 5 minutes.
+- `App.vue` is about 40 KB and `style.css` about 16 KB; dead selectors removed. "Today so far" renders
+  `₹… – ₹… per g` correctly.
+- `worker/README.md` still drifts: `FEED_STALE_SECONDS` default documented as 300 (the code reads it only
+  as a deprecated alias of `MARKET_DATA_STALE_SECONDS`, default 180), a nonexistent `/api/prices/history`,
+  and the chart route named `:symbol` when it is `:range`. See section 10.
+- The `review` documents referenced by the earlier plans are gone from this checkout.
 
-Remaining risks from the first pass have been re-checked; see section 15 for the audit table.
+All steps 2–10 of the implementation order (section 11) are implemented. Step 1 (delete `backend/` and
+`Flow.md`) was left alone deliberately — removing the Python reference is a separate destructive change and
+should be archived in a branch first. Step 11 (deploy + one-time note to former `10m` users) is an operator
+action, not a code change.
 
 ---
 
@@ -208,8 +203,8 @@ the same information. `/price` still replies while paused, so it reports `paused
 
 | File | Change |
 | --- | --- |
-| `index.ts` | Daily cron: `rebuildDailyBars(2)` then `maintenance()`; remove AI-audit retention |
-| `env.ts` | Delete removed vars (section 6) |
+| `index.ts` | Daily cron: `rebuildDailyBars(2)` then `maintenance()`; AI-audit retention already removed |
+| `env.ts` | Removed vars already deleted (`UPDATE_INTERVAL_MINUTES`, `MIN_PRICE_CHANGE_PERCENT`, `ANOMALY_Z_THRESHOLD`, `SEND_RATE_PER_SEC`, `AI_MESSAGE_ENABLED`, `LLM_*`); `ALERT_MOVE_PERCENT`, `DAILY_MESSAGE_CAP` added |
 | `db.ts`, `http.ts`, `time.ts`, `metals.ts`, `settings.ts` | Unchanged |
 | `providers/gold.ts` | Unchanged |
 | `market/convert.ts`, `market/snapshot.ts`, `market/tax.ts`, `market/purity.ts` | Unchanged |
@@ -217,19 +212,19 @@ the same information. `/price` still replies while paused, so it reports `paused
 | `market/calendar.ts` | Keep `marketState`. Stop using `openSessionStart`, `closed_since` for notices (leave the functions; delete later if unused) |
 | `market/targets.ts` | `findTriggeredTargets` selects `s.cadence` alongside `s.metals` for the job payload; rest unchanged |
 | `market/bars.ts` | Keep `istDateOf`, `previousIstDate`, `dayAggregates`, `buildDailyBar`, `rebuildDailyBars`, `latestBar`, `todayStats`. Remove `barsForRange` once 1Y is gone |
-| `market/history.ts` | Remove the `1Y` range and its note logic; `CHART_RANGES = ["1D","7D","30D"]` |
-| `telegram/api.ts` | Add optional `silent` flag |
-| `queue/jobs.ts` | Remove `DeliveryGate`, `moved`, `wantsDelivery`, `countDeliverable`, `enqueueDigest`, threshold columns from the subscriber query. Keep `enqueue`, `enqueueForCadence`, `claimJobs`, `finishStatement`, `retryDelay`, `reclaimStale`, summaries. Add the daily-cap check; keep `cadence` in every job payload |
+| `market/history.ts` | `1Y` already removed; `CHART_RANGES = ["1D","7D","30D"]` |
+| `telegram/api.ts` | Plain-text only (`markdown: false` always); silent flag not yet added (hourly 08:00/22:00 would benefit) |
+| `queue/jobs.ts` | Gate/digest/threshold code already removed; daily-cap check in `enqueueForCadence`; `cadence` in every job payload |
 
 ### 4.2 Rewrite
 
 | File | New shape |
 | --- | --- |
-| `automation/tick.ts` (about 350 lines → about 150) | See section 4.3 |
-| `format/message.ts` (about 200 → about 110) | Five formatters: `formatPriceMessage`, `formatMorningMessage`, `formatEveningMessage`, `formatAlertMessage`, `formatTargetMessage`. No `note()` block. Keep `normalizeMetals` handling. Each body ends with `Next update: <label>` from `FormatOptions.next_update`; the formatter imports no calendar or env code |
-| `bot/router.ts` (about 790 → about 350) | See section 5 |
+| `automation/tick.ts` | Rewritten: hourly window, morning/evening slots, pause guard, move alerts + targets. No z-score, no gap monitor, no digest, no open/close notices. |
+| `format/message.ts` | Five formatters implemented: `formatPriceMessage`, `formatMorningMessage`, `formatEveningMessage`, `formatAlertMessage`, `formatTargetMessage`. No `note()` block. Each body ends with `Next update: <label>`. |
+| `bot/router.ts` | Trimmed to six commands; settings keyboard with 3 modes; `/alert` lists targets with remove buttons; legacy callbacks removed. |
 | `config.ts` | `CADENCE_LABELS` with 3 entries; `MORNING_HOUR_IST = 9`, `EVENING_HOUR_IST = 23`, `HOURLY_HOURS_IST = [8, 22]` (already added, alongside `nextSendLabel`); replace `DIGEST_HOUR_IST`; `AppConfig.digest_hour_ist` becomes `send_hours_ist: [9, 23]` |
-| `queue/dispatch.ts` (about 165 → about 100) | Remove `generateText`/AI branch, `failure_notice` enqueue, rate limiter. Build text by `kind` with the five formatters; read `payload.metals` and `payload.cadence`; send sequentially; keep retry and terminal handling |
+| `queue/dispatch.ts` | AI branch, failure notice, rate limiter all removed. Builds text by `kind` with the five formatters; reads `payload.metals` and `payload.cadence`; sends sequentially; keeps retry and terminal handling. |
 
 ### 4.3 The new tick (`automation/tick.ts`)
 
@@ -272,13 +267,13 @@ from stored snapshots; the morning message reads `latestBar(env, symbol)` (yeste
 
 ### 4.5 Delete
 
-| Delete | Also remove |
-| --- | --- |
-| `ai/generator.ts`, `ai/llm.ts`, `ai/verifier.ts` | tests `generator.test.ts`, `llm.test.ts`, `verifier.test.ts`; `LLM_*`, `AI_MESSAGE_ENABLED` vars; `ai_generations` retention step. Park in branch `archive/ai-commentary` |
-| `market/anomaly.ts` | test `anomaly.test.ts`; `ANOMALY_Z_THRESHOLD`; `alert_z` usage |
-| `monitor/gap.ts` | test `gap-monitor.test.ts`; `unchanged:` slots; gap block in tick. Keep the read-only readiness check in `routes.ts` only if you want it |
-| `queue/rate_limiter.ts` | `SEND_RATE_PER_SEC`. Sending ~12 messages sequentially is well under Telegram limits; `retry_after` handling in `finishStatement` stays |
-| `bot/qa.ts` | `/ask` handler and `askAllowed` in router |
+| Delete | Also remove | Status |
+| --- | --- | --- |
+| `ai/generator.ts`, `ai/llm.ts`, `ai/verifier.ts` | tests `generator.test.ts`, `llm.test.ts`, `verifier.test.ts`; `LLM_*`, `AI_MESSAGE_ENABLED` vars; `ai_generations` retention step. Park in branch `archive/ai-commentary` | **Done** |
+| `market/anomaly.ts` | test `anomaly.test.ts`; `ANOMALY_Z_THRESHOLD`; `alert_z` usage | **Done** |
+| `monitor/gap.ts` | test `gap-monitor.test.ts`; `unchanged:` slots; gap block in tick. Keep the read-only readiness check in `routes.ts` only if you want it | **Done** |
+| `queue/rate_limiter.ts` | `SEND_RATE_PER_SEC`. Sending ~12 messages sequentially is well under Telegram limits; `retry_after` handling in `finishStatement` stays | **Done** |
+| `bot/qa.ts` | `/ask` handler and `askAllowed` in router | **Done** |
 
 ### 4.6 Tests to update **[check]**
 
@@ -296,15 +291,15 @@ Keep unchanged: `d1`, `s2-ledger`, `calendar`, `convert`, `tax`, `time`, `telegr
 
 | Command | Status | Behaviour |
 | --- | --- | --- |
-| `/start` | keep, simplify | Create subscription (`daily`, both metals) or re-enable; **one** message: welcome + current price + one-line disclaimer. Remove the `first_price` job (`sendPriceViaLedger` use) |
+| `/start` | keep, simplified | Creates subscription (`daily`, both metals) or re-enables; one message: welcome + current price + one-line disclaimer. `first_price` job removed. |
 | `/price` | keep | Unchanged (`user_request` slot per minute); its job payload carries the chat's `cadence` |
-| `/settings` | simplify | **Buttons only**: metals toggles, 3 mode buttons (adds `alerts_only`), Back. Remove `parseSettingsArgs`, `parseThresholdArgs`, `thresholdText` and the stale "Alerts: not available yet" line |
-| `/alert` | extend | With args: create target (`parseAlertArgs` unchanged). No args: list targets, each with a "Remove #id" inline button. Absorbs `/list` and `/remove` |
+| `/settings` | simplified | Buttons only: metals toggles, 3 mode buttons (daily/hourly/alerts_only), Back. No `parseSettingsArgs`/`parseThresholdArgs`/`thresholdText`. |
+| `/alert` | extended | With args: create target. No args: list targets, each with a "Remove #id" inline button. Absorbs `/list` and `/remove`. |
 | `/stop` | keep | Unchanged |
 | `/help` | keep, shorten | 6 lines |
-| `/subscribe` | **[check]** | Keep as a hidden alias of `/settings` only if you have users who know it, otherwise delete |
-| `/ask`, `/ratio`, `/calc`, `/list`, `/remove` | delete | `/list` and `/remove` move into `/alert` and callbacks |
-| Legacy callbacks `metal_*`, `done`, `cadence_*` | delete | Dead flow in `handleCallback` |
+| `/subscribe` | not present | Not implemented; `/settings` is the only settings command. |
+| `/ask`, `/ratio`, `/calc`, `/list`, `/remove` | deleted | `/list` and `/remove` moved into `/alert`; `/ask`, `/ratio`, `/calc` removed. |
+| Legacy callbacks `metal_*`, `done`, `cadence_*` | deleted | Only `price`, `settings`, `help`, `back`, `toggle_*`, `set_cadence_*`, `alert_remove_*` remain. |
 
 Keep: webhook secret check and `telegram_updates` dedup, group admin-only check for `/settings`,
 `my_chat_member` handling, terminal-failure disable.
@@ -469,12 +464,23 @@ goldbot/
 Deploy order for production: **Worker + migration first, then the frontend** (the old frontend still works
 against the new API except for the removed log panel, so steps 8 and 9 ship together).
 
-**Already done (8 December 2026):** steps 2–10 are implemented in the working tree. The worker now has five
-plain-text formatters, the fixed IST slots, the 1% move alert, the 15/day cap, six commands and the trimmed
-routes; migration `0008_simplify_cadence.sql` rebuilds `subscriptions` with the new CHECK constraint and
-migrates `10m` → `hourly`, `open_close` → `daily`. The frontend has `QuoteCard` and `TelegramCta`, the rebuilt
-`App.vue`, a trimmed `useApi.js`, no purity/logs/operator components and a pruned `style.css`. Checks:
-`worker` typecheck + 108 tests across 18 files pass; `frontend` 11 tests and `vite build` pass.
+**Already done (8 December 2026):** steps 2–10 are implemented in the working tree.
+
+- **Worker:** five plain-text formatters (`format/message.ts`), fixed IST slots (`config.ts`:
+  `MORNING_HOUR_IST = 9`, `EVENING_HOUR_IST = 23`, `HOURLY_HOURS_IST = [8, 22]`), the 1% move alert
+  (`market/moves.ts`, `ALERT_MOVE_PERCENT = "1"`), the 15/day cap (`DAILY_MESSAGE_CAP = "15"`),
+  six commands (`/start`, `/price`, `/settings`, `/alert`, `/stop`, `/help`), trimmed routes
+  (`/api/logs` admin-only, duplicate unprefixed routes still served, `1Y` removed from `history.ts`),
+  simplified dispatch (no AI, no failure notice, no rate limiter), and the rewritten tick
+  (`automation/tick.ts`: hourly window, morning/evening slots, pause guard, no z-score, no gap monitor).
+  Migration `0008_simplify_cadence.sql` rebuilds `subscriptions` with the new CHECK constraint and
+  migrates `10m` → `hourly`, `open_close` → `daily`.
+- **Frontend:** `QuoteCard.vue` (per-10g price, change, per-gram, gold 24K/22K/18K toggle, duty+GST
+  breakdown, unit/weight controls), `TelegramCta.vue`, rebuilt `App.vue` (one status word, skeleton cards,
+  no admin/delivery-log UI), trimmed `useApi.js` (no logs loader, one 5-minute poller for chart + today),
+  no purity/logs/operator components, pruned `style.css`.
+
+Checks: `worker` typecheck + 108 tests across 18 files pass; `frontend` 15 tests and `vite build` pass.
 
 **Not done:** step 1 (deleting `backend/` and `Flow.md`) was left alone deliberately — removing the Python
 reference is a separate, destructive change and should be archived in a branch first. Step 11 (deploy and the
@@ -691,16 +697,16 @@ Rollback: each phase is its own deploy; redeploy the previous tag. Migrations ar
 
 | Doc claim | Actual code | Resolution |
 | --- | --- | --- |
-| Message prints 3 lines per metal | 4 lines (`INTERNATIONAL ...`, USD/oz, INR/gram, INR/10g) | Section 0 corrected |
-| `tick.ts` 346 / `router.ts` 784 / `dispatch.ts` 147 / `format/message.ts` 190 lines | 349 / 789 / 164 / 203 today | Counts made approximate and current |
-| Default new chat is `open_close` | `/start` sets `hourly` | Explicit in section 0; `daily` is the target |
-| `Next update` reflects the next message | It is `snapshot.market.next_update_at`, a 10-minute feed check; `Next open:` follows when closed | Section 3.2 documents the implemented label and the fallback |
-| `worker/README` documents `FEED_STALE_SECONDS` (300) and `/api/prices/history` | Var is a deprecated alias of `MARKET_DATA_STALE_SECONDS` (180); history route does not exist; chart param is `:range` | Section 10 lists all three fixes |
-| Delete `REVIEW/`; "replace the seven review files" | No `REVIEW/` folder and no review files in this checkout | Delete instructions removed |
-| Two of three hidden `aria-live` regions | Four (`feedAnnouncement`, `deliveryAnnouncement`, `dataAnnouncement`, `chartSummary`) | Section 9.4 says four today, keep one |
-| `worker/src` loses roughly 1,200 lines | Deletable files alone total ~750; with trims ~1,300 | Section 12 says roughly 1,300 |
-| Its plan says the alert rule was "since the last update" | The new rule is 1% in 60 minutes; current code is z-score | Sections 2 and 3.3 use the 60-minute rule only |
-| Silent-send times (B: before 09:00 / after 21:00; plan: 08:00 and 22:00) | Same intent inside the 08:00–22:00 window | Kept consistent as 08:00 and 22:00 |
+| Message prints 3 lines per metal | 2 metal lines + timestamp + `Next update:` (plain text, no `parse_mode`) | Section 0 rewritten for the current formatters |
+| `tick.ts` 346 / `router.ts` 784 / `dispatch.ts` 147 / `format/message.ts` 190 lines | rewritten tick, ~350 line router, ~100 line dispatch, ~110 line formatter | Section 4.2 reflects the implemented shapes |
+| Default new chat is `open_close` | `/start` sets `daily` | Section 0 states `daily` is the default |
+| `Next update` reflects the next message | It is `nextSendLabel(cadence, now, { paused, holidays })`, computed from fixed IST slots | Section 3.2 documents the implemented label |
+| `worker/README` documents `FEED_STALE_SECONDS` (300) and `/api/prices/history` | Var is a deprecated alias of `MARKET_DATA_STALE_SECONDS` (180); history route does not exist; chart param is `:range` | Section 10 lists the three fixes still pending in the README |
+| Delete `REVIEW/`; "replace the seven review files" | No `REVIEW/` folder and no review files in this checkout | Already removed |
+| Two of three hidden `aria-live` regions | One (`aria-live="polite"` status line) | Section 9.4 says one today |
+| `worker/src` loses roughly 1,200 lines | Deleted files: `ai/*`, `anomaly.ts`, `gap.ts`, `rate_limiter.ts`, `qa.ts` + trims to router/tick/dispatch | Section 12 reflects the actual deletions |
+| Alert rule was "since the last update" | 1% move in 60 minutes (`market/moves.ts`) | Sections 2 and 3.3 document the implemented rule |
+| Silent-send times (B: before 09:00 / after 21:00; plan: 08:00 and 22:00) | Not yet implemented (plain-text only, no `disable_notification` flag) | Section 4.1 notes the silent flag is still TODO |
 
 Also verified and unchanged: `open_close`/`BREAK` notice behaviour, hourly-inside-10m, default hourly
 volume, `/api/logs` public-but-redacted, duplicate routes, `1Y` in ranges, dead CSS selectors, `₹₹`,
