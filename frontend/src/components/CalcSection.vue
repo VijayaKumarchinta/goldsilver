@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 
+import { money } from '../utils/format.js'
 import {
   spotBasePerGram,
   spotQuoteFx,
@@ -26,6 +27,19 @@ const basePerGram = (quote) => spotBasePerGram(quote, props.fx) ?? 0
 const taxedPerGram = (quote) => spotTaxedPerGram(quote, props.fx, props.goldTaxPercent) ?? 0
 const taxed10g = (quote) => spotTaxed10g(quote, props.fx, props.goldTaxPercent) ?? 0
 const taxAmount10g = (quote) => spotTaxAmount10g(quote, props.fx, props.goldTaxPercent) ?? 0
+
+// The rate is shown at the same precision it is calculated with; rounding the
+// label to two decimals made the printed multiplication disagree with its own
+// product. Rupee amounts use the page's en-IN formatter so they group the same
+// way as the quote cards.
+const usd = (value) => {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return '-'
+  return '$' + new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(number)
+}
 </script>
 
 <template>
@@ -42,15 +56,15 @@ const taxAmount10g = (quote) => spotTaxAmount10g(quote, props.fx, props.goldTaxP
 
     <p class="calc-example">
       <template v-if="gold">
-        For gold at <strong>${{ gold.usd_oz }}/oz</strong> with a USD/INR rate of
-        <strong>{{ rateFx.toFixed(2) }}</strong>:
-        ${{ gold.usd_oz }} × {{ rateFx.toFixed(2) }} =
-        <strong>₹{{ quoteFx(gold).toFixed(2) }}</strong> per troy ounce,
-        or <strong>₹{{ basePerGram(gold).toFixed(2) }}</strong> per gram before tax.
+        For gold at <strong>{{ usd(gold.usd_oz) }}/oz</strong> with a USD/INR rate of
+        <strong>{{ rateFx.toFixed(4) }}</strong>:
+        {{ usd(gold.usd_oz) }} × {{ rateFx.toFixed(4) }} =
+        <strong>{{ money(quoteFx(gold)) }}</strong> per troy ounce,
+        or <strong>{{ money(basePerGram(gold)) }}</strong> per gram before tax.
         After {{ goldTaxPercent ?? 0 }}% effective duty and GST that becomes
-        <strong>₹{{ taxedPerGram(gold).toFixed(2) }}</strong> per gram and
-        <strong>₹{{ taxed10g(gold).toFixed(2) }}</strong> per 10 g —
-        ₹{{ taxAmount10g(gold).toFixed(2) }} of that is duty and GST.
+        <strong>{{ money(taxedPerGram(gold)) }}</strong> per gram and
+        <strong>{{ money(taxed10g(gold)) }}</strong> per 10 g —
+        {{ money(taxAmount10g(gold)) }} of that is duty and GST.
       </template>
     </p>
 
