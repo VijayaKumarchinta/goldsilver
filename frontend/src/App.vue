@@ -37,8 +37,12 @@ function toNumber(value) {
 const gold = computed(() => prices.value?.metals?.XAU ?? null)
 const silver = computed(() => prices.value?.metals?.XAG ?? null)
 const goldPurity = computed(() => purity.value?.purity || [])
+const usdInrRate = computed(() => {
+  return toNumber(prices.value?.fx?.USD_INR) ?? null
+})
+
 const usdInr = computed(() => {
-  const rate = toNumber(prices.value?.fx?.USD_INR)
+  const rate = usdInrRate.value
   return rate === null ? '–' : rate.toFixed(4)
 })
 const source = computed(() => gold.value?.source || 'gold-api.com')
@@ -122,8 +126,8 @@ function onRangeChange(range) {
 
       <section class="quote-grid" aria-label="Current prices">
         <template v-if="prices">
-          <QuoteCard metal="gold" :quote="gold" :day="today?.gold" :purity="goldPurity" />
-          <QuoteCard metal="silver" :quote="silver" :day="today?.silver" />
+          <QuoteCard metal="gold" :quote="gold" :day="today?.gold" :purity="goldPurity" :fx="usdInrRate" />
+          <QuoteCard metal="silver" :quote="silver" :day="today?.silver" :fx="usdInrRate" />
         </template>
         <template v-else-if="loading">
           <div class="quote-card skeleton" aria-hidden="true">

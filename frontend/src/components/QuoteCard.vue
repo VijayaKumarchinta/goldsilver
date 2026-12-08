@@ -22,10 +22,11 @@ const props = defineProps({
 const isGold = computed(() => props.metal === 'gold')
 const title = computed(() => (isGold.value ? 'Gold' : 'Silver'))
 const emoji = computed(() => (isGold.value ? '🥇' : '🥈'))
-const unit = computed(() => (isGold.value ? '24K' : '999'))
-
 const KARATS = KARAT_FACTORS ? ['24K', '22K', '18K'] : []
+
 const karat = ref('24K')
+const unit = ref('g10')
+const weight = ref(10)
 
 const purityRow = computed(() =>
   props.purity.find((row) => row.label === `Gold ${karat.value}`) || null,
@@ -80,15 +81,34 @@ function selectKarat(value) {
   karat.value = value
 }
 
-// Visible weight in grams for the card footer. The card is built as a 10 g
-// KPI for gold; silver shows the same per-10 g lead figure, so keep the footer
-// consistent at 10 g and let a later feature expand the weight/slider.
-const footerWeightGrams = computed(() => 10)
+function setUnit(value) {
+  unit.value = value
+}
+
+function setWeight(value) {
+  const n = Number(value)
+  if (Number.isFinite(n) && n > 0) weight.value = n
+}
+
+const footerWeightGrams = computed(() => weight.value)
 
 const karatBreakdown = computed(() => {
   if (!props.quote || props.fx == null) return null
   const karatLabel = isGold.value ? karat.value : SILVER_KARAT
-  return cardBreakdown(props.quote, props.fx, props.$config ?? null, karatLabel, footerWeightGrams.value)
+  return cardBreakdown(props.quote, props.fx, null, karatLabel, footerWeightGrams.value)
+})
+
+const footerPerUnit = computed(() => {
+  if (per10g.value === null) return null
+  return unit.value === 'g10' ? per10g.value : per10g.value / 10
+})
+
+const footerValue = computed(() => {
+  if (footerPerUnit.value === null) return null
+  if (unit.value === 'g' && karat.value !== '24K') {
+    return karatBasePerGram(props.quote, props.fx, karat.value) ?? null
+  }
+  return footerPerUnit.value
 })
 </script>
 
@@ -96,16 +116,28 @@ const karatBreakdown = computed(() => {
   <article class="quote-card" :class="metal">
     <header class="quote-head">
       <div>
-        <p class="quote-eyebrow">{{ emoji }} SPOT · {{ unit }}</p>
+        <p class="quote-eyebrow">{{ emoji }} SPOT · {{ karat }} · {{ unit === 'g10' ? '10 g' : '1 g' }}</p>
         <h2>{{ title }}</h2>
       </div>
       <span v-if="stale" class="quote-stale">Delayed</span>
     </header>
 
     <p class="quote-value">
-      <span v-if="per10g !== null">{{ money(per10g) }}</span>
+      <span v-if="footerValue !== null">{{ money(footerValue) }}</span>
       <template v-else><span aria-hidden="true">–</span><span class="sr-only">{{ title }} price unavailable</span></template>
-      <small>per 10 g</small>
+      <small>{{ unit === 'g10' ? 'per 10 g' : 'per g' }}</small>
+    </p>
+
+    <p class="quote-unit-row">
+      <span class="quote-unit-label">Unit</span>
+      <button type="button" class="quote-unit-btn" :class="{ 'quote-unit-btn-active': unit === 'g' }" @click="setUnit('g')">per gram</button>
+      <button type="button" class="quote-unit-btn" :class="{ 'quote-unit-btn-active': unit === 'g10' }" @click="setUnit('g10')">per 10 grams</button>
+    </p>
+
+    <p class="quote-weight-row">
+      <span class="quote-weight-label">Weight</span>
+      <input type="number" class="quote-weight-input" min="0.1" step="0.1" :value="weight" @input="setWeight($event.target.value)" />
+      <span class="quote-weight-hint">grams</span>
     </p>
 
     <p class="quote-change" :class="changeClass">
@@ -118,11 +150,11 @@ const karatBreakdown = computed(() => {
     <dl class="quote-facts">
       <div>
         <dt>Per gram</dt>
-        <dd>{{ perGram === null ? '–' : money(perGram) }}</dd>
+        <dd class="quote-fact-value">{{ perGram === null ? '–' : money(perGram) }}</dd>
       </div>
       <div v-if="rangeText">
         <dt>Day range</dt>
-        <dd>{{ rangeText }}</dd>
+        <dd class="quote-fact-value">{{ rangeText }}</dd>
       </div>
     </dl>
 
@@ -146,7 +178,7 @@ const karatBreakdown = computed(() => {
       </div>
     </section>
 
-    <div v-if="isGold" class="karat-switch" role="group" aria-label="Gold purity">
+    <div v-if="isGold" class="quote-karat-switch" role="group" aria-label="Gold purity">
       <button
         v-for="option in KARATS"
         :key="option"
@@ -315,7 +347,63 @@ const karatBreakdown = computed(() => {
 .tax-line-total .tax-key { color: var(--ink); }
 .tax-line-total .tax-val { color: var(--ink); font-size: 12px; }
 
-.karat-switch {
+.quote-unit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 12px;
+}
+
+.quote-unit-label {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.quote-unit-btn {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.quote-unit-btn-active {
+  border-color: var(--gold);
+  color: var(--gold);
+  font-weight: 700;
+}
+
+.quote-weight-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 12px;
+}
+
+.quote-weight-label {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.quote-weight-input {
+  width: 64px;
+  padding: 2px 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+}
+
+.quote-weight-hint {
+  color: var(--ink-2);
+}
+
+.quote-karat-switch {
   display: inline-flex;
   gap: 3px;
   align-self: flex-start;
@@ -326,7 +414,7 @@ const karatBreakdown = computed(() => {
   background: var(--bg);
 }
 
-.karat-switch button {
+.quote-karat-switch button {
   min-width: 48px;
   min-height: 44px;
   padding: 8px 10px;
@@ -336,11 +424,12 @@ const karatBreakdown = computed(() => {
   color: var(--mute);
   font-size: 11px;
   font-weight: 700;
+  cursor: pointer;
 }
 
-.karat-switch button[aria-pressed="true"] {
+.quote-karat-switch button[aria-pressed="true"] {
   background: var(--panel);
   color: var(--ink);
   box-shadow: 0 1px 3px rgba(0, 0, 0, .1);
 }
-</style>
+</style>
