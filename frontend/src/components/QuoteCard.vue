@@ -1,11 +1,20 @@
 <script setup>
 import { computed, ref } from 'vue'
+
+import {
+  KARAT_FACTORS,
+  SILVER_KARAT,
+  cardBreakdown,
+  karatBasePerGram,
+  karatFactor,
+} from '../utils/quoteConvert.js'
 import { money, pct } from '../utils/format.js'
 
 const props = defineProps({
   metal: { type: String, required: true }, // 'gold' | 'silver'
   quote: { type: Object, default: null },
   day: { type: Object, default: null },
+  fx: { type: Number, default: null },
   // Gold only: the backend's 24K/22K/18K rows from /api/prices/purity.
   purity: { type: Array, default: () => [] },
 })
@@ -15,7 +24,7 @@ const title = computed(() => (isGold.value ? 'Gold' : 'Silver'))
 const emoji = computed(() => (isGold.value ? '🥇' : '🥈'))
 const unit = computed(() => (isGold.value ? '24K' : '999'))
 
-const KARATS = ['24K', '22K', '18K']
+const KARATS = KARAT_FACTORS ? ['24K', '22K', '18K'] : []
 const karat = ref('24K')
 
 const purityRow = computed(() =>
@@ -30,9 +39,12 @@ const spotPer10g = computed(() => {
 
 const per10g = computed(() => {
   if (!isGold.value || karat.value === '24K') return spotPer10g.value
+  // Prefer the backend's preprocessed per-lot when present, then fall back to
+  // the simple purity factor so the card still makes sense with a partial
+  // purity payload.
   const lot = Number(purityRow.value?.per_lot)
   if (Number.isFinite(lot)) return lot
-  const factor = karat.value === '22K' ? 0.916 : 0.75
+  const factor = karatFactor(karat.value)
   return spotPer10g.value === null ? null : spotPer10g.value * factor
 })
 
@@ -67,6 +79,17 @@ const rangeText = computed(() => {
 function selectKarat(value) {
   karat.value = value
 }
+
+// Visible weight in grams for the card footer. The card is built as a 10 g
+// KPI for gold; silver shows the same per-10 g lead figure, so keep the footer
+// consistent at 10 g and let a later feature expand the weight/slider.
+const footerWeightGrams = computed(() => 10)
+
+const karatBreakdown = computed(() => {
+  if (!props.quote || props.fx == null) return null
+  const karatLabel = isGold.value ? karat.value : SILVER_KARAT
+  return cardBreakdown(props.quote, props.fx, props.$config ?? null, karatLabel, footerWeightGrams.value)
+})
 </script>
 
 <template>
@@ -102,6 +125,26 @@ function selectKarat(value) {
         <dd>{{ rangeText }}</dd>
       </div>
     </dl>
+
+    <section v-if="karatBreakdown" class="quote-taxes" aria-label="Duty and GST included">
+      <div>
+        <dt class="taxes-label">Includes</dt>
+        <dd class="taxes-values">
+          <span class="tax-line" data-baseline="true">
+            <span class="tax-key">Ex-GST spot</span>
+            <span class="tax-val">{{ money(karatBreakdown.baseW) }}</span>
+          </span>
+          <span class="tax-line" data-baseline="false">
+            <span class="tax-key">Duty + GST</span>
+            <span class="tax-val">{{ money(karatBreakdown.taxW) }}</span>
+          </span>
+          <span class="tax-line tax-line-total">
+            <span class="tax-key">Landed incl. duty + GST</span>
+            <span class="tax-val">{{ money(karatBreakdown.landW) }}</span>
+          </span>
+        </dd>
+      </div>
+    </section>
 
     <div v-if="isGold" class="karat-switch" role="group" aria-label="Gold purity">
       <button
@@ -214,6 +257,64 @@ function selectKarat(value) {
 .quote-facts dt { color: var(--mute); font-size: 11px; }
 .quote-facts dd { margin: 0; color: var(--ink-2); font-size: 12px; font-weight: 650; text-align: right; }
 
+.quote-taxes {
+  margin: 4px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+}
+
+.quote-taxes > div {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.taxes-label {
+  color: var(--mute);
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  font-size: 10px;
+  padding-top: 2px;
+}
+
+.taxes-values {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tax-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tax-key {
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.tax-val {
+  color: var(--ink);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.tax-line[data-baseline="false"] .tax-key { color: var(--gold); font-weight: 700; }
+.tax-line[data-baseline="false"] .tax-val { color: var(--gold); }
+
+.tax-line-total {
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+  margin-top: 2px;
+}
+
+.tax-line-total .tax-key { color: var(--ink); }
+.tax-line-total .tax-val { color: var(--ink); font-size: 12px; }
+
 .karat-switch {
   display: inline-flex;
   gap: 3px;
@@ -242,4 +343,4 @@ function selectKarat(value) {
   color: var(--ink);
   box-shadow: 0 1px 3px rgba(0, 0, 0, .1);
 }
-</style>
+</style>
