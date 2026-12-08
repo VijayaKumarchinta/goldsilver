@@ -1,195 +1,114 @@
 import { describe, expect, it } from "vitest";
-import { formatAlertMessage, formatPriceMessage } from "../src/format/message.js";
-import { messageSafe } from "../src/market/snapshot.js";
+import {
+  formatAlertMessage,
+  formatEveningMessage,
+  formatMorningMessage,
+  formatPriceMessage,
+  formatTargetMessage,
+} from "../src/format/message.js";
+import type { TodayStats } from "../src/market/bars.js";
 import { closedSnapshot, snapshot } from "./fixtures.js";
 
-const OPEN_MESSAGE = `GOLD & SILVER MARKET UPDATE
-
-MARKET STATUS
-International Spot: OPEN
-
-Date: 02 Dec 2026
-Time: 10:40 AM IST
-
-INTERNATIONAL GOLD
-USD/oz: $3,644.86
-INR/gram: ₹10,851.33
-INR/10g: ₹1,08,513.28
-
-INTERNATIONAL SILVER
-USD/oz: $43.23
-INR/gram: ₹128.70
-INR/10g: ₹1,287.03
-
-CURRENCY
-USD/INR: 92.6000
-
-Next update: 10:50 AM IST
-
-Note:
-INR values represent converted
-international spot equivalents.
-Indian duties, GST and local premiums
-are excluded.`;
-
-describe("formatPriceMessage (open market)", () => {
-  it("renders the requested block layout exactly", () => {
-    const text = formatPriceMessage(snapshot, "periodic_update");
-    expect(text).toBe(OPEN_MESSAGE);
-    // The spot figures the message is built from, still present and untaxed.
-    expect(text).toContain("USD/oz: $3,644.86");
-    expect(text).toContain("INR/10g: ₹1,08,513.28");
-    // The India (incl. tax) figures are deliberately absent.
-    expect(text).not.toContain("₹12,853.40");
-    expect(text).not.toContain("₹152.45");
-    expect(text).not.toContain("₹1,28,533.98");
-    expect(text).not.toContain("₹1,524.48");
+describe("formatPriceMessage", () => {
+  it("prints one compact line per metal and the next send", () => {
+    const text = formatPriceMessage(snapshot, "periodic", { next_update: "15:00 IST" });
+    expect(text).toContain("🥇 Gold    ₹1,08,513.28 /10g");
+    expect(text).toContain("🥈 Silver  ₹1,287.03 /10g");
+    expect(text).toContain("10:40 IST · spot converted to INR");
+    expect(text).toContain("Next update: 15:00 IST");
+    // The old report is gone: no note block, no tax block, no title.
+    expect(text).not.toContain("Note:");
+    expect(text).not.toContain("INCL. TAX");
+    expect(text).not.toContain("MARKET UPDATE");
   });
 
-  it("sends literal text with no markup or escape characters", () => {
-    const text = formatPriceMessage(snapshot, "periodic_update");
-    // Parentheses are literal plain text now; these characters would mean an
-    // escape or markup leaked into the body.
-    for (const char of ["\\", "*", "_", "`", "[", "]", "~", ">", "<"]) {
-      expect(text).not.toContain(char);
-    }
+  it("shows today's move from the stored open", () => {
+    const text = formatPriceMessage(snapshot, "periodic");
+    // 108513.28 against an open of 108000 is +0.5%.
+    expect(text).toContain("▲ 0.5% today");
   });
 
-  it("shows only the metals the subscriber selected", () => {
-    const gold = formatPriceMessage(snapshot, "periodic_update", { metals: ["gold"] });
-    expect(gold.startsWith("GOLD MARKET UPDATE\n")).toBe(true);
-    expect(gold).toContain("INTERNATIONAL GOLD");
-    expect(gold).not.toContain("INTERNATIONAL SILVER");
-    expect(gold).not.toContain("INR/gram: ₹152.45");
+  it("honours the subscriber's metals and omits the next send without one", () => {
+    const gold = formatPriceMessage(snapshot, "periodic", { metals: ["gold"] });
+    expect(gold).toContain("Gold");
+    expect(gold).not.toContain("Silver");
+    expect(gold).not.toContain("Next update:");
 
-    const silver = formatPriceMessage(snapshot, "periodic_update", { metals: ["silver"] });
-    expect(silver.startsWith("SILVER MARKET UPDATE\n")).toBe(true);
-    expect(silver).toContain("INTERNATIONAL SILVER");
-    expect(silver).not.toContain("INTERNATIONAL GOLD");
-    expect(silver).not.toContain("INR/gram: ₹10,851.33");
+    const silver = formatPriceMessage(snapshot, "periodic", { metals: ["silver"] });
+    expect(silver).toContain("Silver");
+    expect(silver).not.toContain("Gold");
   });
 
-  it("prints one metal's block only, with no dangling section gaps", () => {
-    const gold = formatPriceMessage(snapshot, "periodic_update", { metals: ["gold"] });
-    expect(gold.match(/^INTERNATIONAL GOLD$/gm)).toHaveLength(1);
-    expect(gold).not.toContain("INDIA (INCL. TAX)");
-    expect(gold).not.toContain("\n\n\n");
-
-    const silver = formatPriceMessage(snapshot, "periodic_update", { metals: ["silver"] });
-    expect(silver.match(/^INTERNATIONAL SILVER$/gm)).toHaveLength(1);
-    expect(silver).not.toContain("INTERNATIONAL GOLD");
-    expect(silver).not.toContain("\n\n\n");
-  });
-
-  it("defaults an empty selection to both metals", () => {
-    const text = formatPriceMessage(snapshot, "periodic_update", { metals: [] });
-    expect(text).toContain("INTERNATIONAL GOLD");
-    expect(text).toContain("INTERNATIONAL SILVER");
-  });
-
-  it("uses the full title only when both metals are shown", () => {
-    expect(formatPriceMessage(snapshot, "periodic_update")).toContain("GOLD & SILVER MARKET UPDATE");
-    expect(formatPriceMessage(snapshot, "periodic_update", { metals: ["gold"] })).not.toContain("&");
+  it("falls back to both metals when the selection is empty or unknown", () => {
+    expect(formatPriceMessage(snapshot, "periodic", { metals: [] })).toContain("Silver");
+    expect(formatPriceMessage(snapshot, "periodic", { metals: ["platinum"] })).toContain("Gold");
   });
 });
 
-describe("formatPriceMessage (closed market)", () => {
-  it("shows the reason and the next open", () => {
-    const text = formatPriceMessage(closedSnapshot, "market_closed");
-    expect(text).toContain("International Spot: CLOSED (weekend)");
-    // While closed the next scheduled check is the first one after the next open.
-    expect(text).toContain("Next update: 04:30 AM IST");
-    expect(text).toContain("Next open: Mon 07 Dec, 04:30 AM IST");
+describe("formatMorningMessage", () => {
+  it("compares with yesterday's close and names the date", () => {
+    const text = formatMorningMessage(snapshot, {
+      next_update: "23:00 IST",
+      previous_close: { gold: 108000, silver: 1280 },
+    });
+    expect(text).toContain("Good morning · 2 Dec");
+    expect(text).toContain("▲ 0.5% vs yesterday");
+    expect(text).toContain("Next update: 23:00 IST");
   });
+});
 
-  it("labels the daily break and shows its end as the next open", () => {
-    const breaking = {
-      ...closedSnapshot,
-      market: { ...closedSnapshot.market, status: "BREAK" as const, closed_reason: "BREAK" as const },
+describe("formatEveningMessage", () => {
+  it("prints today's close with high and low", () => {
+    const stats: TodayStats = {
+      bar_date: "2026-12-02",
+      complete: false,
+      gold: {
+        open_inr_per_gram: 10800,
+        high_inr_per_gram: 10860,
+        low_inr_per_gram: 10790,
+        close_inr_per_gram: 108513.28,
+        samples: 12,
+      },
+      silver: {
+        open_inr_per_gram: 128,
+        high_inr_per_gram: 129,
+        low_inr_per_gram: 127.5,
+        close_inr_per_gram: 1287.03,
+        samples: 12,
+      },
     };
-    const text = formatPriceMessage(breaking, "market_closed");
-    expect(text).toContain("International Spot: BREAK (break)");
-    expect(text).toContain("Next open: Mon 07 Dec, 04:30 AM IST");
-  });
-
-  it("omits the reason when the calendar has none", () => {
-    const plain = {
-      ...closedSnapshot,
-      market: { ...closedSnapshot.market, closed_reason: null },
-    };
-    expect(formatPriceMessage(plain, "market_closed")).toContain("International Spot: CLOSED\n");
+    const text = formatEveningMessage(snapshot, stats, { next_update: "Tue 09:00 IST" });
+    expect(text).toContain("Today's close · 2 Dec");
+    expect(text).toContain("High 1,08,600 · Low 1,07,900");
+    expect(text).toContain("Next update: Tue 09:00 IST");
   });
 });
 
 describe("formatAlertMessage", () => {
-  it("carries the reason and the current figures as plain text", () => {
-    const text = formatAlertMessage("gold shifted 2.6 standard deviations", snapshot);
-    expect(text.startsWith("GOLD & SILVER MARKET UPDATE\n")).toBe(true);
-    expect(text).toContain("standard deviations");
-    expect(text).toContain("USD/oz: $3,644.86");
-    expect(text).toContain("USD/oz: $43.23");
-  });
-
-  it("limits the figures to the metal that triggered the alert", () => {
-    const text = formatAlertMessage("gold moved", snapshot, { symbol: "XAU" });
-    expect(text.startsWith("GOLD MARKET UPDATE\n")).toBe(true);
-    expect(text).toContain("USD/oz: $3,644.86");
-    expect(text).not.toContain("INTERNATIONAL SILVER");
-    expect(text).not.toContain("INDIA (INCL. TAX)");
-    expect(text).not.toContain("₹152.45");
-  });
-
-  it("hides the missing metal's figures rather than printing zero", () => {
-    const silverOnly = {
-      ...snapshot,
-      metals: { XAG: snapshot.metals.XAG },
-    };
-    const text = formatAlertMessage("silver moved", silverOnly, { symbol: "XAG" });
-    expect(text).toContain("SILVER MARKET UPDATE");
-    expect(text).not.toContain("0.00");
+  it("prints the reason and the matching metal's price", () => {
+    const text = formatAlertMessage("Gold moved ▲ 1.2% in the last hour", snapshot, {
+      symbol: "XAU",
+      next_update: "on the next alert",
+    });
+    expect(text).toBe(
+      "⚡ Gold moved ▲ 1.2% in the last hour\n₹1,08,513.28 /10g · 10:40 IST\nNext update: on the next alert",
+    );
   });
 });
 
-describe("messageSafe", () => {
-  it("accepts a complete snapshot", () => {
-    expect(messageSafe(snapshot)).toBe(true);
-  });
-
-  it("rejects a zero or missing FX rate", () => {
-    expect(messageSafe({ ...snapshot, fx: { USD_INR: 0 } })).toBe(false);
-  });
-
-  it("rejects a missing metal", () => {
-    expect(messageSafe({ ...snapshot, metals: {} })).toBe(false);
+describe("formatTargetMessage", () => {
+  it("marks the target done and omits the next send when none is supplied", () => {
+    const text = formatTargetMessage("Gold is ₹15,500.00 /10g, at or above your target.");
+    expect(text).toContain("🎯 Gold is ₹15,500.00 /10g");
+    expect(text).toContain("This alert is done. Set another with /alert.");
+    expect(text).not.toContain("Next update:");
   });
 });
-describe("international spot report", () => {
-  it("prints no India (incl. tax) block", () => {
-    const text = formatPriceMessage(snapshot, "periodic_update");
-    expect(text).not.toContain("INDIA (INCL. TAX)");
-    expect(text).not.toContain("INCL. TAX");
-    // The note must not claim the opposite of what is printed.
-    expect(text).not.toMatch(/India prices include/);
-    expect(text).toContain("Indian duties, GST and local premiums\nare excluded.");
-  });
 
-  it("prints no stray 'Last updated' line", () => {
-    const text = formatPriceMessage(snapshot, "periodic_update");
-    expect(text).not.toContain("Last updated");
-    expect(text).not.toMatch(/\n\n\n/);
-  });
-
-  it("drops a metal the snapshot does not hold", () => {
-    const silverOnly = { ...snapshot, metals: { XAG: snapshot.metals.XAG } };
-    const text = formatPriceMessage(silverOnly, "periodic_update", { metals: ["gold", "silver"] });
-    expect(text).toContain("INTERNATIONAL SILVER");
-    expect(text).not.toContain("INTERNATIONAL GOLD");
-    expect(text).not.toContain("0.00");
-  });
-
-  it("keeps the next open line when the market is closed", () => {
-    const text = formatPriceMessage(closedSnapshot, "market_closed");
-    expect(text).toContain("Next update: 04:30 AM IST");
-    expect(text).toContain("Next open: Mon 07 Dec, 04:30 AM IST");
+describe("closed snapshot", () => {
+  it("still formats a price message, without the old next-open line", () => {
+    const text = formatPriceMessage(closedSnapshot, "periodic", { next_update: "Mon 09:00 IST" });
+    expect(text).toContain("Next update: Mon 09:00 IST");
+    expect(text).not.toContain("Next open");
   });
 });

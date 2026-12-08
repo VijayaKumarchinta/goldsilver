@@ -8,12 +8,23 @@ const workerEnv = env as unknown as Env;
 const db = workerEnv.DB;
 
 async function reset(): Promise<void> {
-  for (const table of ["jobs", "slots", "subscriptions", "chats", "snapshots", "metal_prices", "fx_rates", "live_quote"]) {
+  for (const table of [
+    "app_settings",
+    "jobs",
+    "slots",
+    "price_alerts",
+    "subscriptions",
+    "chats",
+    "snapshots",
+    "metal_prices",
+    "fx_rates",
+    "live_quote",
+  ]) {
     await db.prepare(`DELETE FROM ${table}`).run();
   }
 }
 
-async function addSubscriber(chatId: number, cadence: string): Promise<void> {
+async function addSubscriber(chatId: number, cadence: string, metals = '["gold","silver"]'): Promise<void> {
   const now = new Date().toISOString();
   await db
     .prepare("INSERT INTO chats (chat_id, chat_type, status, created_at) VALUES (?, 'private', 'active', ?)")
@@ -21,9 +32,9 @@ async function addSubscriber(chatId: number, cadence: string): Promise<void> {
     .run();
   await db
     .prepare(
-      "INSERT INTO subscriptions (chat_id, metals, cadence, enabled, updated_at) VALUES (?, '[\"gold\",\"silver\"]', ?, 1, ?)",
+      "INSERT INTO subscriptions (chat_id, metals, cadence, enabled, updated_at) VALUES (?, ?, ?, 1, ?)",
     )
-    .bind(chatId, cadence, now)
+    .bind(chatId, metals, cadence, now)
     .run();
 }
 
@@ -47,114 +58,142 @@ function stubFeed(goldUsd: number, silverUsd: number, observedAt: Date) {
   });
 }
 
-// Thursday 10:40 New York: open, and on the 10-minute grid.
-const openNow = new Date("2026-12-03T15:10:00Z");
-const nextOpenSlot = new Date("2026-12-03T15:20:00Z");
-const closeNow = new Date("2026-12-04T22:10:00Z"); // Friday after the close
-const stillClosed = new Date("2026-12-04T23:10:00Z");
+// Thursday 3 Dec 2026. IST is UTC+05:30.
+const hourlySlot = new Date("2026-12-03T15:30:00Z"); // 21:00 IST, market open
+const offSlot = new Date("2026-12-03T15:20:00Z"); // 20:50 IST
+const morningSlot = new Date("2026-12-03T03:30:00Z"); // 09:00 IST
+const eveningSlot = new Date("2026-12-03T17:30:00Z"); // 23:00 IST
+const saturdayMorning = new Date("2026-12-12T03:30:00Z"); // 09:00 IST, weekend
 
 beforeEach(async () => {
   await reset();
   vi.unstubAllGlobals();
 });
 
-describe("dataTick scheduling", () => {
-  it("queues a periodic update while the market is open", async () => {
-    await addSubscriber(1, "10m");
-    stubFeed(3644.86, 43.23, new Date(openNow.getTime() - 20_000));
+describe("scheduled slots", () => {
+  it("sends hourly on the hour inside the window, and nothing off the hour", async () => {
+    await addSubscriber(1, "hourly");
+    stubFeed(3644.86, 43.23, new Date(hourlySlot.getTime() - 20_000));
 
-    const result = await dataTick(workerEnv, openNow);
-    expect(result.status).toBe("ok");
-    expect(result.market_status).toBe("OPEN");
-    expect(result.queued).toBe(1);
-
-    const jobs = await db
-      .prepare("SELECT kind, status FROM jobs")
-      .all<{ kind: string; status: string }>();
-    expect(jobs.results).toEqual([{ kind: "periodic", status: "pending" }]);
-  });
-
-  it("does not queue when the price has not changed", async () => {
-    await addSubscriber(1, "10m");
-    stubFeed(3644.86, 43.23, new Date(openNow.getTime() - 20_000));
-
-    await dataTick(workerEnv, openNow);
-    await db
-      .prepare("UPDATE jobs SET status = 'sent', sent_at = ?")
-      .bind(openNow.toISOString())
-      .run();
+    const sent = await dataTick(workerEnv, hourlySlot);
+    expect(sent.market_status).toBe("OPEN");
+    expect(sent.queued).toBe(1);
+    const jobs = await db.prepare("SELECT kind, slot_key FROM jobs").all<{ kind: string; slot_key: string }>();
+    expect(jobs.results).toEqual([
+      { kind: "periodic", slot_key: expect.stringContaining("periodic:hourly:") },
+    ]);
 
     vi.unstubAllGlobals();
-    stubFeed(3644.86, 43.23, new Date(nextOpenSlot.getTime() - 20_000));
-    const second = await dataTick(workerEnv, nextOpenSlot);
-    expect(second.unchanged).toBe(true);
-    expect(second.queued).toBe(0);
+    stubFeed(3644.86, 43.23, new Date(offSlot.getTime() - 20_000));
+    const skipped = await dataTick(workerEnv, offSlot);
+    expect(skipped.queued).toBe(0);
   });
 
-  it("does queue when the price moved", async () => {
-    await addSubscriber(1, "10m");
-    stubFeed(3644.86, 43.23, new Date(openNow.getTime() - 20_000));
-    await dataTick(workerEnv, openNow);
-    await db
-      .prepare("UPDATE jobs SET status = 'sent', sent_at = ?")
-      .bind(openNow.toISOString())
-      .run();
+  it("sends the daily morning and evening messages to daily subscribers", async () => {
+    await addSubscriber(1, "daily");
+    stubFeed(3644.86, 43.23, new Date(morningSlot.getTime() - 20_000));
+    const morning = await dataTick(workerEnv, morningSlot);
+    expect(morning.queued).toBe(1);
 
     vi.unstubAllGlobals();
-    stubFeed(3650.0, 43.23, new Date(nextOpenSlot.getTime() - 20_000));
-    const second = await dataTick(workerEnv, nextOpenSlot);
-    expect(second.unchanged).toBeUndefined();
-    expect(second.queued).toBe(1);
+    stubFeed(3644.86, 43.23, new Date(eveningSlot.getTime() - 20_000));
+    const evening = await dataTick(workerEnv, eveningSlot);
+    expect(evening.queued).toBe(1);
+
+    const kinds = await db.prepare("SELECT kind FROM jobs ORDER BY id").all<{ kind: string }>();
+    expect(kinds.results).toEqual([{ kind: "daily_morning" }, { kind: "daily_evening" }]);
   });
 
-  it("sends no scheduled update while the market is closed", async () => {
-    await addSubscriber(1, "10m");
-    stubFeed(3644.86, 43.23, new Date(closeNow.getTime() - 20_000));
-
-    const result = await dataTick(workerEnv, closeNow);
+  it("skips the daily message on a CLOSED day", async () => {
+    await addSubscriber(1, "daily");
+    stubFeed(3644.86, 43.23, new Date(saturdayMorning.getTime() - 20_000));
+    const result = await dataTick(workerEnv, saturdayMorning);
     expect(result.market_status).toBe("CLOSED");
     expect(result.queued).toBe(0);
-    const count = await db.prepare("SELECT COUNT(*) AS n FROM jobs").first<{ n: number }>();
-    expect(count?.n).toBe(0);
   });
 
-  it("sends exactly one closed notice per closure", async () => {
-    await addSubscriber(1, "open_close");
-    stubFeed(3644.86, 43.23, new Date(openNow.getTime() - 20_000));
-    await dataTick(workerEnv, openNow); // establishes the OPEN state
-
-    await db.prepare("DELETE FROM jobs").run();
-
-    vi.unstubAllGlobals();
-    stubFeed(3644.86, 43.23, new Date(closeNow.getTime() - 20_000));
-    const first = await dataTick(workerEnv, closeNow);
-    expect(first.queued).toBe(1);
-
-    vi.unstubAllGlobals();
-    stubFeed(3644.86, 43.23, new Date(stillClosed.getTime() - 20_000));
-    const second = await dataTick(workerEnv, stillClosed);
-    expect(second.queued).toBe(0);
-
-    const closed = await db
-      .prepare("SELECT COUNT(*) AS n FROM jobs WHERE kind = 'market_closed'")
-      .first<{ n: number }>();
-    expect(closed?.n).toBe(1);
+  it("does not send at all while the operator has paused deliveries", async () => {
+    await addSubscriber(1, "daily");
+    await db
+      .prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('paused', '1', ?)")
+      .bind(new Date().toISOString())
+      .run();
+    stubFeed(3644.86, 43.23, new Date(morningSlot.getTime() - 20_000));
+    const result = await dataTick(workerEnv, morningSlot);
+    expect(result.paused).toBe(true);
+    expect(result.queued).toBe(0);
   });
 
-  it("keeps the previous quote and reports an unhealthy feed on provider failure", async () => {
-    await addSubscriber(1, "10m");
-    stubFeed(3644.86, 43.23, new Date(openNow.getTime() - 20_000));
-    await dataTick(workerEnv, openNow);
+  it("stops at the daily message cap", async () => {
+    await addSubscriber(1, "daily");
+    (workerEnv as unknown as { DAILY_MESSAGE_CAP?: string }).DAILY_MESSAGE_CAP = "1";
+    const now = new Date().toISOString();
+    await db
+      .prepare(
+        `INSERT INTO snapshots (id, event_type, captured_at, base_currency, output_currency)
+         VALUES (900, 'periodic', ?, 'USD', 'INR')`,
+      )
+      .bind(now)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO jobs (chat_id, snapshot_id, kind, slot_key, payload, status, next_attempt_at, created_at, updated_at)
+         VALUES (1, 900, 'daily_morning', 'old', '{}', 'sent', ?, ?, ?)`,
+      )
+      .bind(now, now, now)
+      .run();
+
+    stubFeed(3644.86, 43.23, new Date(morningSlot.getTime() - 20_000));
+    const result = await dataTick(workerEnv, morningSlot);
+    expect(result.queued).toBe(0);
+    (workerEnv as unknown as { DAILY_MESSAGE_CAP?: string }).DAILY_MESSAGE_CAP = undefined;
+  });
+
+  it("keeps the previous quote when the provider fails", async () => {
+    await addSubscriber(1, "hourly");
+    stubFeed(3644.86, 43.23, new Date(hourlySlot.getTime() - 20_000));
+    await dataTick(workerEnv, hourlySlot);
 
     vi.unstubAllGlobals();
     vi.stubGlobal("fetch", async () => new Response("down", { status: 503 }));
-    const failed = await dataTick(workerEnv, nextOpenSlot);
-
+    const failed = await dataTick(workerEnv, new Date(hourlySlot.getTime() + 3_600_000));
     expect(failed.status).toBe("feed_unavailable");
-    expect(failed.queued).toBe(0);
     const live = await db
       .prepare("SELECT gold_usd_per_oz AS gold FROM live_quote WHERE id = 1")
       .first<{ gold: number }>();
     expect(live?.gold).toBeCloseTo(3644.86, 2);
+  });
+});
+
+describe("move alerts", () => {
+  it("alerts an alerts_only subscriber when a metal moved 1% in the last hour", async () => {
+    await addSubscriber(1, "alerts_only");
+    const now = new Date("2026-12-03T12:00:00Z");
+    // Stored reading 60 minutes earlier, 2% below the current quote.
+    const earlier = new Date(now.getTime() - 60 * 60_000);
+    await db
+      .prepare(
+        `INSERT INTO snapshots (id, event_type, captured_at, base_currency, output_currency)
+         VALUES (901, 'periodic', ?, 'USD', 'INR')`,
+      )
+      .bind(earlier.toISOString())
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO metal_prices (snapshot_id, symbol, usd_per_oz, inr_per_gram, provider, provider_updated_at)
+         VALUES (901, 'XAU', 4000, 9800, 'gold-api.com', ?)`,
+      )
+      .bind(earlier.toISOString())
+      .run();
+
+    stubFeed(4000, 43.23, new Date(now.getTime() - 20_000));
+    const result = await dataTick(workerEnv, now);
+    expect(result.alerts).toBe(1);
+
+    const job = await db
+      .prepare("SELECT kind, payload FROM jobs ORDER BY id DESC LIMIT 1")
+      .first<{ kind: string; payload: string }>();
+    expect(job?.kind).toBe("alert");
+    expect(JSON.parse(job!.payload).reason).toContain("in the last hour");
   });
 });

@@ -44,48 +44,29 @@ beforeEach(async () => {
   await reset();
 });
 
-describe("S1.5 unknown settings arguments are rejected", () => {
-  it("/settings garbage returns usage and writes nothing", async () => {
-    const reply = await send("/settings garbage");
-    expect(reply).toContain("Usage: /settings");
-    expect(reply).toContain("garbage");
+describe("S1.5 typed settings arguments no longer change anything", () => {
+  it("/settings with arguments just shows the settings screen", async () => {
+    const reply = await send("/settings gold 10m");
+    expect(reply).toContain("Your settings");
+    // No typed command is parsed, so nothing is written.
     expect(await getSubscription(workerEnv, 777)).toBeNull();
   });
 
-  it("/subscribe garbage returns usage and writes nothing", async () => {
-    const reply = await send("/subscribe garbage");
-    expect(reply).toContain("Usage: /subscribe");
-    expect(await getSubscription(workerEnv, 777)).toBeNull();
-  });
-
-  it("rejects a bare number, which used to be silently read as alert sensitivity", async () => {
-    const reply = await send("/settings 5");
-    expect(reply).toContain("Usage: /settings");
-    expect(await getSubscription(workerEnv, 777)).toBeNull();
+  it("does not advertise a threshold or a removed frequency", async () => {
+    const reply = await send("/settings threshold 2");
+    expect(reply).toContain("Your settings");
+    expect(reply).not.toContain("Usage:");
+    expect(reply).not.toContain("10m");
+    expect(reply).not.toContain("Alert sensitivity");
   });
 });
 
-describe("S1.3 settings explain when messages actually arrive", () => {
-  it("/settings with no arguments shows settings instead of resetting them", async () => {
-    await send("/settings gold 10m");
+describe("S1.3 settings describe the real schedule", () => {
+  it("shows the default twice-daily mode and the alert rule", async () => {
     const reply = await send("/settings");
-    expect(reply).toContain("Your settings");
-    expect(reply).toContain("Metals: gold");
-    expect(reply).toContain("Frequency: every 10 minutes");
-  });
-
-  it("states the expected gap and does not present alerts as a frequency", async () => {
-    const reply = await send("/settings silver hourly");
-    expect(reply).toContain("When: about once an hour");
-    expect(reply).toContain("Alerts: not available yet");
-    expect(reply).not.toContain("Alert sensitivity");
-  });
-
-  it("keeps the stored cadence when only a metal is given", async () => {
-    await send("/settings gold hourly");
-    await send("/settings silver");
-    const sub = await getSubscription(workerEnv, 777);
-    expect(sub?.metals).toEqual(["silver"]);
-    expect(sub?.cadence).toBe("hourly");
+    expect(reply).toContain("Metals: none");
+    expect(reply).toContain("Frequency: Twice a day");
+    expect(reply).toContain("09:00 and 23:00 IST");
+    expect(reply).toContain("Alerts: a 1% move in an hour");
   });
 });

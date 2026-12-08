@@ -5,7 +5,7 @@ workers_dev = true
 
 # Two triggers, both inside the Workers Free allowance of five per account:
 #   * every minute  - price tick, slot fan-out and delivery sweep
-#   * daily         - retention, pruning and digest
+#   * daily         - retention and pruning
 [triggers]
 crons = ["* * * * *", "0 0 * * *"]
 
@@ -25,23 +25,15 @@ migrations_dir = "migrations"
 # production; "*" is enough while only public GET routes are exposed.
 # Frontend: https://<pages-project>.pages.dev or your custom domain (GoldSilver).
 ALLOWED_ORIGIN = "https://goldbot-dashboard-dep.pages.dev"
-UPDATE_INTERVAL_MINUTES = "10"
-CHART_SNAPSHOT_MINUTES = "5"
 # gold-api.com refreshes about every 30 seconds. Workers cron has a one-minute
 # minimum, which is the effective poll rate; the feed is still only "LIVE"
 # while the source quote is this fresh.
 MARKET_DATA_STALE_SECONDS = "180"
 FX_STALE_SECONDS = "300"
-# 0 means "send when any price changed".
-MIN_PRICE_CHANGE_PERCENT = "0"
-# Alert sensitivity: how many standard deviations a move must be before an
-# alerts_only subscriber hears about it. Defaults to 2.5 in market/anomaly.ts
-# when unset; declared here so the knob is discoverable and tunable without a
-# code change. Per-chat alert_z overrides it.
-ANOMALY_Z_THRESHOLD = "2.5"
-# Telegram send rate ceiling per invocation. Defaults to 25/s in
-# queue/rate_limiter.ts; declared here for the same reason.
-SEND_RATE_PER_SEC = "25"
+# A move of this size in 60 minutes alerts alerts_only subscribers.
+ALERT_MOVE_PERCENT = "1"
+# Scheduled price messages per chat per IST day. Price targets are exempt.
+DAILY_MESSAGE_CAP = "15"
 # New York holiday dates, overriding the built-in list when set.
 # MARKET_HOLIDAYS = "2026-12-25,2027-01-01"
 # Indian landed price: 15% import duty (10% BCD + 5% AIDC) and 3% GST, in force
@@ -52,8 +44,3 @@ GST_PERCENT = "3"
 # Cap per tick: every D1 statement and every fetch counts toward the free
 # 50-subrequests-per-invocation budget, so the sweep sends a bounded batch.
 SWEEP_LIMIT = "12"
-AI_MESSAGE_ENABLED = "0"
-LLM_PROVIDER = "zai"
-LLM_MODEL = "glm-4.7-flash"
-LLM_BASE_URL = "https://api.z.ai/api/paas/v4"
-LLM_TIMEOUT_SECONDS = "20"

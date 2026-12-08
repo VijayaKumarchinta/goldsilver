@@ -34,7 +34,7 @@ async function addSubscriber(chatId: number): Promise<void> {
     .run();
   await db
     .prepare(
-      "INSERT INTO subscriptions (chat_id, metals, cadence, enabled, updated_at) VALUES (?, '[\"gold\"]', '10m', 1, ?)",
+      "INSERT INTO subscriptions (chat_id, metals, cadence, enabled, updated_at) VALUES (?, '[\"gold\"]', 'hourly', 1, ?)",
     )
     .bind(chatId, now)
     .run();
@@ -69,7 +69,7 @@ function post(body: unknown, token?: string): Request {
   });
 }
 
-const tickNow = new Date("2026-12-03T15:20:00Z");
+const tickNow = new Date("2026-12-03T15:30:00Z"); // 21:00 IST, market open
 
 beforeEach(async () => {
   await reset();
@@ -112,8 +112,8 @@ describe("S7.2 the admin config endpoint", () => {
     await handleRequest(post({ paused: false }, "secret"), workerEnv);
     // A fresh quote for the later tick: the stub timestamps the feed, and a
     // stale feed would make the tick a no-op for a different reason.
-    stubFeed(new Date(tickNow.getTime() + 10 * 60_000));
-    await dataTick(workerEnv, new Date(tickNow.getTime() + 10 * 60_000));
+    stubFeed(new Date(tickNow.getTime() + 60 * 60_000));
+    await dataTick(workerEnv, new Date(tickNow.getTime() + 60 * 60_000));
     const afterResume = await db
       .prepare("SELECT COUNT(*) AS n FROM jobs WHERE kind = 'periodic'")
       .first<{ n: number }>();

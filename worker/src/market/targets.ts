@@ -4,7 +4,7 @@
 //   * crossing is INCLUSIVE: "above" fires at price >= level, "below" at <=;
 //   * a level already crossed when the target is created fires on the next
 //     evaluation, not during /alert;
-//   * a fired target disarms instead of being deleted, so /list can show it;
+//   * a fired target disarms instead of being deleted, so /alert can show it;
 //   * one enqueue per target id, so a retry cannot send the same alert twice.
 
 import { all, batch, first, run } from "../db.js";
@@ -23,6 +23,8 @@ export interface TriggeredTarget {
   level: number;
   current: number;
   metals: MetalName[];
+  /** The chat's cadence, for the `Next update:` line; null without a subscription. */
+  cadence: string | null;
 }
 
 interface AlertRow {
@@ -32,18 +34,20 @@ interface AlertRow {
   direction: TargetDirection;
   level_inr_per_gram: number;
   metals: string | null;
+  cadence: string | null;
 }
 
 function metalLabel(symbol: TargetSymbol): string {
   return symbol === "XAU" ? "Gold" : "Silver";
 }
 
+function inr(value: number): string {
+  return value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 export function formatTargetReason(target: TriggeredTarget): string {
   const relation = target.direction === "above" ? "at or above" : "at or below";
-  return [
-    `${metalLabel(target.symbol)} is now Rs ${target.current.toFixed(2)}/g,`,
-    `${relation} your target of Rs ${target.level.toFixed(2)}/g.`,
-  ].join(" ");
+  return `${metalLabel(target.symbol)} is ₹${inr(target.current * 10)} /10g, ${relation} your target.`;
 }
 
 /** Armed targets whose inclusive condition the current prices satisfy. */
@@ -54,7 +58,7 @@ export async function findTriggeredTargets(
   const rows = await all<AlertRow>(
     env.DB,
     `SELECT a.id, a.chat_id, a.symbol, a.direction, a.level_inr_per_gram,
-            s.metals AS metals
+            s.metals AS metals, s.cadence AS cadence
        FROM price_alerts a
        JOIN chats c ON c.chat_id = a.chat_id
        LEFT JOIN subscriptions s ON s.chat_id = a.chat_id
@@ -79,6 +83,7 @@ export async function findTriggeredTargets(
       level: row.level_inr_per_gram,
       current,
       metals: normalizeMetals(row.metals ? JSON.parse(row.metals) : []),
+      cadence: row.cadence,
     });
   }
   return triggered;
@@ -146,7 +151,7 @@ export async function removeTarget(env: Env, chatId: number, id: number): Promis
   return (result.meta.changes ?? 0) > 0;
 }
 
-/** Disarm targets that have fired. They stay visible in /list. */
+/** Disarm targets that have fired. They stay visible in /alert. */
 export async function disarmTargets(env: Env, ids: number[], now: Date): Promise<void> {
   if (ids.length === 0) return;
   const iso = now.toISOString();

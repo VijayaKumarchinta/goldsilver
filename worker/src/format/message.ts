@@ -2,28 +2,17 @@
 //
 // Messages are sent with no `parse_mode`, so Telegram treats them literally:
 // there is no escaping to get wrong and no entity that can fail to parse.
-// The formatter performs no price maths; every figure comes from the stored
-// backend snapshot, the same values the dashboard shows.
-
-// The layout is a fixed international spot report: the figures are always the
-// untaxed international quotes. The "INDIA (INCL. TAX)" block is not part of
-// this message, so landed prices are intentionally not printed here.
+// The formatter performs no price maths beyond a display percentage; every
+// price comes from the stored backend snapshot.
 
 import type { Snapshot } from "../market/snapshot.js";
 import { normalizeMetals, type MetalName } from "../metals.js";
-import {
-  formatIst,
-  formatIstDate,
-  formatIstTime,
-  formatIstWeekday,
-} from "../time.js";
+import { formatIstClock, formatIstShortDate } from "../time.js";
+import type { TodayStats } from "../market/bars.js";
 
-function usd(value: number): string {
-  return value.toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-}
+const SYMBOL = { gold: "XAU", silver: "XAG" } as const;
+const EMOJI = { gold: "🥇", silver: "🥈" } as const;
+const LABEL = { gold: "Gold", silver: "Silver" } as const;
 
 function inr(value: number): string {
   return value.toLocaleString("en-IN", {
@@ -32,70 +21,53 @@ function inr(value: number): string {
   });
 }
 
-function title(metals: MetalName[]): string {
-  if (metals.length === 2) return "GOLD & SILVER MARKET UPDATE";
-  return metals[0] === "gold" ? "GOLD MARKET UPDATE" : "SILVER MARKET UPDATE";
+/** High/low figures are whole rupees in the short format. */
+function wholeInr(value: number): string {
+  return Math.round(value).toLocaleString("en-IN");
 }
 
-function note(): string[] {
-  return [
-    "Note:",
-    "INR values represent converted",
-    "international spot equivalents.",
-    "Indian duties, GST and local premiums",
-    "are excluded.",
-  ];
+function change(current: number, base: number | null | undefined, suffix: string): string {
+  if (typeof base !== "number" || base <= 0) return "";
+  const pct = ((current - base) / base) * 100;
+  const arrow = pct >= 0 ? "▲" : "▼";
+  return `   ${arrow} ${Math.abs(pct).toFixed(1)}%${suffix ? ` ${suffix}` : ""}`;
 }
 
 export interface FormatOptions {
   /** Subscriber's metals. Missing or empty means both. */
   metals?: unknown;
-}
-
-/**
- * One metal's block: the international spot, in the fixed three-line layout.
- */
-function metalSection(
-  name: "GOLD" | "SILVER",
-  metal: Snapshot["metals"]["XAU"],
-): string[] {
-  if (!metal) return [];
-  return [
-    `INTERNATIONAL ${name}`,
-    `USD/oz: $${usd(metal.usd_per_oz)}`,
-    `INR/gram: ₹${inr(metal.inr_per_gram)}`,
-    `INR/10g: ₹${inr(metal.inr_per_10g)}`,
-  ];
+  /** Label for the `Next update:` line, computed from the chat's cadence. */
+  next_update?: string;
 }
 
 function selectedMetals(snapshot: Snapshot, options: FormatOptions): MetalName[] {
   const metals = normalizeMetals(options.metals);
-  // A selection is only honoured when the snapshot actually holds that metal;
-  // otherwise the message would be missing the price it claims to show.
-  return metals.filter((metal) => Boolean(snapshot.metals[metal === "gold" ? "XAU" : "XAG"]));
+  // A selection is only honoured when the snapshot holds that metal.
+  return metals.filter((metal) => Boolean(snapshot.metals[SYMBOL[metal]]));
 }
 
-function marketLines(snapshot: Snapshot, metals: MetalName[]): string[] {
-  const reason = snapshot.market.closed_reason?.toLowerCase();
-  const spot = reason ? `${snapshot.market.status} (${reason})` : snapshot.market.status;
-
-  const lines = [
-    "MARKET STATUS",
-    `International Spot: ${spot}`,
-    "",
-    `Date: ${formatIstDate(snapshot.captured_at)}`,
-    `Time: ${formatIstTime(snapshot.captured_at)}`,
-    "",
-  ];
-
-  return lines;
+function priceLines(
+  snapshot: Snapshot,
+  metals: MetalName[],
+  base: Partial<Record<MetalName, number | null>>,
+  suffix: string,
+): string[] {
+  return metals.map((metal) => {
+    const entry = snapshot.metals[SYMBOL[metal]]!;
+    return `${EMOJI[metal]} ${LABEL[metal].padEnd(8)}₹${inr(entry.inr_per_10g)} /10g${change(
+      entry.inr_per_10g,
+      base[metal],
+      suffix,
+    )}`;
+  });
 }
 
-/**
- * Periodic price message. The subscriber's `metals` select which figures are
- * printed: gold only, silver only, or both when the selection is missing,
- * empty, or not present in the snapshot.
- */
+function nextUpdateLine(options: FormatOptions): string[] {
+  const label = options.next_update?.trim();
+  return label ? [`Next update: ${label}`] : [];
+}
+
+/** Periodic price message, used by hourly sends and `/price`. */
 export function formatPriceMessage(
   snapshot: Snapshot,
   _kind: string,
@@ -104,87 +76,83 @@ export function formatPriceMessage(
   const metals = selectedMetals(snapshot, options);
   if (metals.length === 0) throw new Error("snapshot_not_formattable");
 
-  const blocks = metals.map((metal) =>
-    metalSection(metal === "gold" ? "GOLD" : "SILVER", snapshot.metals[metal === "gold" ? "XAU" : "XAG"]!).join("\n"),
-  );
+  const base: Partial<Record<MetalName, number | null>> = {};
+  for (const metal of metals) base[metal] = snapshot.metals[SYMBOL[metal]]!.open_per_10g;
 
-  const lines: string[] = [title(metals), "", ...marketLines(snapshot, metals)];
-  for (const block of blocks) lines.push(block, "");
-  lines.push("CURRENCY", `USD/INR: ${snapshot.fx.USD_INR.toFixed(4)}`, "");
-
-  lines.push(`Next update: ${formatIstTime(snapshot.market.next_update_at)}`);
-  if (snapshot.market.status !== "OPEN" && snapshot.market.next_open_at) {
-    lines.push(`Next open: ${formatIstWeekday(snapshot.market.next_open_at)}`);
-  }
-  lines.push("", note().join("\n"));
-  return lines.join("\n");
+  return [
+    ...priceLines(snapshot, metals, base, "today"),
+    `${formatIstClock(new Date(snapshot.captured_at))} · spot converted to INR`,
+    ...nextUpdateLine(options),
+  ].join("\n");
 }
 
-/** Plain-text alert body; the alert reason is already human readable. */
-export function formatAlertMessage(
-  reason: string,
+/** 09:00 IST summary: today's spot against yesterday's close. */
+export function formatMorningMessage(
   snapshot: Snapshot,
-  options: { symbol?: string } = {},
+  options: FormatOptions & { previous_close?: Partial<Record<MetalName, number | null>> } = {},
 ): string {
-  const metals = normalizeMetals(
-    options.symbol === "XAU" ? ["gold"] : options.symbol === "XAG" ? ["silver"] : [],
-  );
-  const known = metals.filter((metal) => Boolean(snapshot.metals[metal === "gold" ? "XAU" : "XAG"]));
+  const metals = selectedMetals(snapshot, options);
+  if (metals.length === 0) throw new Error("snapshot_not_formattable");
 
-  const lines = [`${title(known.length > 0 ? known : metals)}`, `Date: ${formatIstDate(snapshot.captured_at)}`, "", reason, ""];
-  if (known.length > 0) {
-    for (const metal of known) {
-      const symbol = metal === "gold" ? "XAU" : "XAG";
-      const entry = snapshot.metals[symbol];
-      if (!entry) continue;
-      lines.push(...metalSection(metal === "gold" ? "GOLD" : "SILVER", entry));
-    }
-    lines.push("");
-  }
-  lines.push(`Reading time: ${formatIst(snapshot.metals.XAU?.updated_at ?? snapshot.captured_at)}`);
-  lines.push(note().join("\n"));
-  return lines.join("\n");
+  return [
+    `🌅 Good morning · ${formatIstShortDate(snapshot.captured_at)}`,
+    ...priceLines(snapshot, metals, options.previous_close ?? {}, "vs yesterday"),
+    ...nextUpdateLine(options),
+  ].join("\n");
 }
 
-export interface DigestBar {
-  bar_date: string;
-  open_inr_per_gram: number;
-  high_inr_per_gram: number;
-  low_inr_per_gram: number;
-  close_inr_per_gram: number;
-  samples: number;
+/** 23:00 IST summary: today's open/high/low/current. */
+export function formatEveningMessage(
+  snapshot: Snapshot,
+  stats: TodayStats,
+  options: FormatOptions = {},
+): string {
+  const metals = selectedMetals(snapshot, options);
+  if (metals.length === 0) throw new Error("snapshot_not_formattable");
+
+  const lines = [`🌙 Today's close · ${formatIstShortDate(snapshot.captured_at)}`];
+  for (const metal of metals) {
+    const entry = snapshot.metals[SYMBOL[metal]]!;
+    const day = stats[metal];
+    lines.push(
+      `${EMOJI[metal]} ${LABEL[metal].padEnd(8)}₹${inr(entry.inr_per_10g)} /10g${change(
+        entry.inr_per_10g,
+        day?.open_inr_per_gram ? day.open_inr_per_gram * 10 : null,
+        "",
+      )}`,
+    );
+    if (day) {
+      lines.push(
+        `           High ${wholeInr(day.high_inr_per_gram * 10)} · Low ${wholeInr(day.low_inr_per_gram * 10)}`,
+      );
+    }
+  }
+  lines.push(...nextUpdateLine(options));
+  return lines.join("\n");
 }
 
 /**
- * A completed IST day for both metals, from daily bars rather than a partial
- * day. Numbers are printed, not regenerated: a digest is a record, so it must
- * not vary between two runs on the same day.
+ * Move or price-target alert. The reason is already human readable; only the
+ * matching metal's figure is printed.
  */
-export function formatDigestMessage(bars: { gold: DigestBar | null; silver: DigestBar | null }): string {
-  const day = bars.gold?.bar_date ?? bars.silver?.bar_date ?? "";
-  const lines = [`DAILY DIGEST`, day ? `${day} (IST)` : "No completed day available", ""];
+export function formatAlertMessage(
+  reason: string,
+  snapshot: Snapshot,
+  options: FormatOptions & { symbol?: string } = {},
+): string {
+  const symbol = options.symbol === "XAU" ? "XAU" : options.symbol === "XAG" ? "XAG" : null;
+  const entry = symbol ? snapshot.metals[symbol] : null;
+  const lines = [`⚡ ${reason}`];
+  if (entry) {
+    lines.push(`₹${inr(entry.inr_per_10g)} /10g · ${formatIstClock(new Date(snapshot.captured_at))}`);
+  }
+  lines.push(...nextUpdateLine(options));
+  return lines.join("\n");
+}
 
-  const section = (name: "GOLD" | "SILVER", bar: DigestBar | null): void => {
-    lines.push(name);
-    if (!bar) {
-      lines.push("No data for this day.");
-      lines.push("");
-      return;
-    }
-    const change = bar.close_inr_per_gram - bar.open_inr_per_gram;
-    const pct = bar.open_inr_per_gram > 0 ? (change / bar.open_inr_per_gram) * 100 : 0;
-    const sign = change >= 0 ? "+" : "-";
-    lines.push(`Open: Rs ${inr(bar.open_inr_per_gram)} /g`);
-    lines.push(`Close: Rs ${inr(bar.close_inr_per_gram)} /g`);
-    lines.push(`High: Rs ${inr(bar.high_inr_per_gram)} /g`);
-    lines.push(`Low: Rs ${inr(bar.low_inr_per_gram)} /g`);
-    lines.push(`Change: ${sign}Rs ${inr(Math.abs(change))} (${sign}${Math.abs(pct).toFixed(2)}%)`);
-    lines.push(`Samples: ${bar.samples}`);
-    lines.push("");
-  };
-
-  section("GOLD", bars.gold);
-  section("SILVER", bars.silver);
-  lines.push("Basis: international spot converted to INR, per gram. Days are IST.");
-  return lines.join("\n").trimEnd();
+/** One-shot price target, with the "set another" nudge. */
+export function formatTargetMessage(reason: string, options: FormatOptions = {}): string {
+  return [`🎯 ${reason}`, "This alert is done. Set another with /alert.", ...nextUpdateLine(options)].join(
+    "\n",
+  );
 }

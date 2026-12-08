@@ -2,18 +2,14 @@
 // logs, stats and the webhook are guarded.
 
 import { round2 } from "./db.js";
-import { num } from "./env.js";
 import type { Env } from "./env.js";
 import { adminAllowed, json, preflight } from "./http.js";
 import { handleUpdate } from "./bot/router.js";
 import { activeChatCount, countByCadence } from "./bot/store.js";
-import { marketState, nextUpdateAt, parseHolidays } from "./market/calendar.js";
 import { chartHistory, CHART_RANGES } from "./market/history.js";
-import { calculate, GRAMS_PER_UNIT, isPurity, isWeightUnit } from "./market/calc.js";
 import { appConfig } from "./config.js";
 import { setPaused } from "./settings.js";
 import { todayStats } from "./market/bars.js";
-import { detectDeliveryGap, type GapStatus } from "./monitor/gap.js";
 import { purityRows } from "./market/purity.js";
 import type { Snapshot } from "./market/snapshot.js";
 import { feedHealth, latestSnapshot } from "./market/store.js";
@@ -58,7 +54,6 @@ function redact(env: Env, value: string | null): string | null {
 }
 
 async function deliveryStatus(env: Env) {
-  const interval = num(env.UPDATE_INTERVAL_MINUTES, 10);
   const [pending, lastSent, lastJob] = await Promise.all([
     pendingCount(env),
     lastSentAt(env),
@@ -67,10 +62,6 @@ async function deliveryStatus(env: Env) {
   return {
     pending_count: pending,
     last_sent_at: lastSent,
-    // Market-aware: while closed, the next check is the first slot after the
-    // next open, never a slot inside a closure.
-    next_send_at: nextUpdateAt(new Date(), interval, marketState(new Date(), parseHolidays(env.MARKET_HOLIDAYS))),
-    interval_minutes: interval,
     // Report what actually happened to the newest job; a hardcoded null made
     // the dashboard claim "Delivered" through a failing or stuck queue.
     last_periodic_attempt_at: lastJob?.updated_at ?? lastSent,
@@ -107,60 +98,6 @@ async function adminConfig(env: Env, request: Request): Promise<Response> {
   }
 
   return json(env, await appConfig(env), 200, request);
-}
-
-/**
- * GET /api/calc?price=155000&unit=10g&qty=1&purity=22K&making=8&gst=3
- *
- * The same arithmetic the bot uses. `price` is INR per gram of fine metal;
- * when omitted, the current gold price is used.
- */
-async function jewelleryCalc(env: Env, request: Request): Promise<Response> {
-  const url = new URL(request.url);
-  const params = url.searchParams;
-
-  const unit = (params.get("unit") ?? "g").toLowerCase();
-  if (!isWeightUnit(unit)) {
-    return json(env, { error: "unsupported_unit", supported: Object.keys(GRAMS_PER_UNIT) }, 400, request);
-  }
-
-  let purity = null;
-  const purityRaw = params.get("purity");
-  if (purityRaw !== null) {
-    const normalised = /k$/i.test(purityRaw) ? purityRaw.toUpperCase() : `${purityRaw.toUpperCase()}K`;
-    if (!isPurity(normalised)) {
-      return json(env, { error: "unsupported_purity", supported: ["24K", "22K", "18K"] }, 400, request);
-    }
-    purity = normalised;
-  }
-
-  let pricePerGram = Number(params.get("price"));
-  if (!Number.isFinite(pricePerGram) || pricePerGram <= 0) {
-    const snapshot = await latestSnapshot(env);
-    pricePerGram = snapshot?.metals.XAU?.inr_per_gram ?? Number.NaN;
-  }
-  if (!Number.isFinite(pricePerGram) || pricePerGram <= 0) {
-    return json(env, { error: "price_required" }, 400, request);
-  }
-
-  const quantity = Number(params.get("qty") ?? "1");
-  if (!Number.isFinite(quantity) || quantity <= 0) {
-    return json(env, { error: "invalid_quantity" }, 400, request);
-  }
-
-  const makingPct = Number(params.get("making") ?? "0");
-  const gstRaw = params.get("gst");
-  const gstPct = gstRaw === null ? Number(env.GST_PERCENT ?? "0") : Number(gstRaw);
-
-  const result = calculate({
-    pricePerGram,
-    quantity,
-    unit,
-    purity: purity ?? undefined,
-    makingPct: Number.isFinite(makingPct) ? makingPct : 0,
-    gstPct: Number.isFinite(gstPct) ? gstPct : 0,
-  });
-  return json(env, { ...result, pricePerGram, unit, quantity }, 200, request);
 }
 
 async function pricesLatest(env: Env, request: Request): Promise<Response> {
@@ -210,10 +147,12 @@ async function purity(env: Env, request: Request): Promise<Response> {
 }
 
 async function logs(env: Env, request: Request): Promise<Response> {
-  // The dashboard is a public page and cannot hold ADMIN_TOKEN, so the log is
-  // readable without it. Identity fields are only added for an authenticated
-  // caller; the status history itself is not sensitive.
-  const detailed = adminAllowed(env, request) === true;
+  // Delivery logs are operator data: require the admin token, the same one the
+  // stats and config endpoints use.
+  const allowed = adminAllowed(env, request);
+  if (allowed === "unconfigured") return json(env, { error: "ADMIN_TOKEN is not configured" }, 503, request);
+  if (!allowed) return json(env, { error: "forbidden" }, 403, request);
+  const detailed = true;
 
   const rows = await recentJobs(env, 50);
   const status = await deliveryStatus(env);
@@ -286,8 +225,6 @@ async function adminStats(env: Env, request: Request): Promise<Response> {
       pending: status.pending_count,
       last_sent_at: status.last_sent_at,
       last_periodic_sent_at: status.last_periodic_sent_at,
-      next_send_at: status.next_send_at,
-      interval_minutes: status.interval_minutes,
     },
     recent_jobs: jobs.map((job) => ({
       id: job.id,
@@ -309,15 +246,8 @@ async function ready(env: Env, request: Request): Promise<Response> {
     db = false;
   }
   const feed = db ? await feedHealth(env) : null;
-  // Readiness also fails on a delivery gap: prices can be flowing while nothing
-  // is being delivered, which is exactly the 46-hour failure. This is the
-  // outside view of the same rule the tick applies, so it still works when the
-  // cron is not running at all.
-  const delivery: GapStatus | null = db
-    ? await detectDeliveryGap(env).catch(() => null)
-    : null;
-  const isReady = db && feed !== null && !feed.stale && delivery !== null && !delivery.gap;
-  return json(env, { ready: isReady, db, feed, delivery }, isReady ? 200 : 503, request);
+  const isReady = db && feed !== null && !feed.stale;
+  return json(env, { ready: isReady, db, feed }, isReady ? 200 : 503, request);
 }
 
 async function telegramWebhook(env: Env, request: Request): Promise<Response> {
@@ -387,28 +317,21 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
         } catch {
           db = false;
         }
-        // The gap check is the only signal that survives a silent delivery
-        // outage, so it belongs in the health body rather than only in logs.
-        const delivery = await detectDeliveryGap(env).catch(() => null);
         return jsonWithCors(
           {
-            status: db && !delivery?.gap ? "ok" : "degraded",
+            status: db ? "ok" : "degraded",
             db,
             feed: await feedHealth(env).catch(() => null),
-            delivery,
             automation: "cron",
           },
           db ? 200 : 503,
         );
       }
       case "/api/prices/latest":
-      case "/prices/latest":
         return pricesLatest(env, request);
       case "/api/prices/purity":
-      case "/prices/purity":
         return purity(env, request);
       case "/api/logs":
-      case "/logs":
         return logs(env, request);
       case "/api/admin/stats":
         return adminStats(env, request);
@@ -417,12 +340,8 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
       case "/api/health/ready":
         return ready(env, request);
       default:
-        if (path.startsWith("/api/prices/chart/") || path.startsWith("/prices/chart/")) {
-          // Both prefixes are served, and the dashboard calls the one without
-          // /api (its base URL is the worker root). Stripping only the /api form
-          // left the whole path as the range, which used to be hidden by the
-          // silent 7D fallback and became a 400 when that fallback was removed.
-          const range = path.replace(/^\/(?:api\/)?prices\/chart\//, "");
+        if (path.startsWith("/api/prices/chart/")) {
+          const range = path.replace(/^\/api\/prices\/chart\//, "");
           const series = await chartHistory(env.DB, range);
           if (!series) {
             return jsonWithCors(
@@ -432,13 +351,10 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
           }
           return jsonWithCors(series);
         }
-        if (path === "/api/calc" || path === "/calc") {
-          return jewelleryCalc(env, request);
-        }
-        if (path === "/api/config" || path === "/config") {
+        if (path === "/api/config") {
           return jsonWithCors(await appConfig(env));
         }
-        if (path === "/api/prices/today" || path === "/prices/today") {
+        if (path === "/api/prices/today") {
           return jsonWithCors(await todayStats(env));
         }
         return jsonWithCors({ error: "not found" }, 404);

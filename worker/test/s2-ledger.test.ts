@@ -89,7 +89,7 @@ describe("S2 user-initiated prices go through the ledger", () => {
       .first<{ kind: string; status: string }>();
     expect(job?.kind).toBe("user_request");
     expect(job?.status).toBe("sent");
-    expect(reply).toContain("MARKET UPDATE");
+    expect(reply).toContain("Gold");
   });
 
   it("a double-tapped /price in the same minute sends one price", async () => {
@@ -97,9 +97,9 @@ describe("S2 user-initiated prices go through the ledger", () => {
     const first = await send(802, "/price");
     const second = await send(802, "/price");
 
-    expect(first).toContain("MARKET UPDATE");
+    expect(first).toContain("Gold");
     expect(second).toContain("Already sending");
-    expect(second).not.toContain("MARKET UPDATE");
+    expect(second).not.toContain("Gold");
 
     const count = await db
       .prepare("SELECT COUNT(*) AS n FROM jobs WHERE chat_id = 802")
@@ -107,20 +107,16 @@ describe("S2 user-initiated prices go through the ledger", () => {
     expect(count?.n).toBe(1);
   });
 
-  it("/start sends a first price and records it", async () => {
+  it("/start sends one welcome message that already carries the price", async () => {
     await addChat(803);
-    await send(803, "/start");
+    const reply = await send(803, "/start");
 
-    const job = await db
-      .prepare("SELECT kind, slot_key FROM jobs WHERE chat_id = 803 ORDER BY id DESC LIMIT 1")
-      .first<{ kind: string; slot_key: string }>();
-    expect(job?.kind).toBe("user_request");
-    expect(job?.slot_key).toContain("first_price:803");
-
-    const price = await db
-      .prepare("SELECT COUNT(*) AS n FROM jobs WHERE chat_id = 803 AND kind = 'user_request'")
+    expect(reply).toContain("Welcome");
+    expect(reply).toContain("/10g");
+    const jobs = await db
+      .prepare("SELECT COUNT(*) AS n FROM jobs WHERE chat_id = 803")
       .first<{ n: number }>();
-    expect(price?.n).toBe(1);
+    expect(jobs?.n).toBe(0);
   });
 });
 
@@ -137,17 +133,5 @@ describe("S2.4 a blocked chat learns why it stopped", () => {
 
     const sub = await getSubscription(workerEnv, 804);
     expect(sub?.enabled).toBe(1);
-  });
-});
-
-describe("S2.3 /ask is throttled per chat", () => {
-  it("refuses the eleventh question inside a minute", async () => {
-    await addChat(805);
-    const replies: string[] = [];
-    for (let i = 0; i < 11; i += 1) {
-      replies.push(await send(805, "/ask gold price today"));
-    }
-    expect(replies.slice(0, 10).some((text) => text.includes("Current prices"))).toBe(true);
-    expect(replies[10]).toContain("Please wait a moment");
   });
 });

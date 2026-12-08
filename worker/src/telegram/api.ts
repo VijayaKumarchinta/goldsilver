@@ -31,22 +31,12 @@ export async function sendMessage(
   chatId: number | string,
   text: string,
   options: { keyboard?: unknown; markdown?: boolean } = {},
-  rateLimiter?: { wait(): Promise<void> },
 ): Promise<SendOutcome> {
   if (!env.TELEGRAM_BOT_TOKEN) {
     return { ok: false, detail: "TELEGRAM_BOT_TOKEN not configured" };
   }
   if (!text.trim()) {
     return { ok: false, detail: "message_text_empty" };
-  }
-
-  // Rate-limit every send, including bot replies (non-Markdown).
-  if (rateLimiter) {
-    try {
-      await rateLimiter.wait();
-    } catch (error) {
-      return { ok: false, detail: `rate_limit_error: ${(error as Error).message}` };
-    }
   }
 
   let response: Response;

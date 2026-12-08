@@ -15,12 +15,16 @@ let echartsModule = null
 
 const { theme } = useTheme()
 const isDark = computed(() => theme.value === 'dark')
+// Series and legend colours follow the theme; hardcoded values left the dark
+// chart with a dim gold line and a legend that did not match the chart.
+const goldLine = computed(() => (isDark.value ? '#d7aa55' : '#a8741a'))
+const silverLine = computed(() => (isDark.value ? '#a8b0bb' : '#6b7280'))
 
 function buildOption() {
   const dark = isDark.value
   const axisLine = dark ? '#252c37' : '#e5e7eb'
-  const axisLabel = dark ? '#8a93a3' : '#6b7280'
-  const goldLabel = dark ? '#e2bf79' : '#815515'
+  const axisLabel = dark ? '#929ba8' : '#6b7280'
+  const goldLabel = dark ? '#d7aa55' : '#815515'
   const silverLabel = dark ? '#b5beca' : '#555f6e'
 
   // A time axis keeps real gaps (for example while the free instance slept)
@@ -110,8 +114,8 @@ function buildOption() {
       extraCssText: 'box-shadow: 0 4px 12px rgba(0,0,0,0.08); border-radius: 8px;',
       formatter: (params) => {
         if (!params || !params.length) return ''
-        const goldParam = params.find((item) => item.seriesName === 'Gold (Rs / 10 g)')
-        const silverParam = params.find((item) => item.seriesName === 'Silver (Rs / g)')
+        const goldParam = params.find((item) => item.seriesName === 'Gold (₹ / 10 g)')
+        const silverParam = params.find((item) => item.seriesName === 'Silver (₹ / g)')
         const point = params[0].value
         const stamp = Array.isArray(point) ? point[0] : (params[0].axisValue ?? params[0].name ?? '')
         const t = formatDateTime(stamp)
@@ -123,8 +127,8 @@ function buildOption() {
         const silverVal = seriesValue(silverParam)
         return `<div style="font-size:12px;padding:4px 2px">
           <div style="font-weight:700;margin-bottom:6px">${t} IST</div>
-          <div style="color:${goldLabel}">Gold * Rs${goldVal.toLocaleString('en-IN')} / 10 g</div>
-          <div style="color:${silverLabel}">Silver * Rs${silverVal.toLocaleString('en-IN')} / g</div>
+          <div style="color:${goldLabel}">Gold ₹${goldVal.toLocaleString('en-IN')} / 10 g</div>
+          <div style="color:${silverLabel}">Silver ₹${silverVal.toLocaleString('en-IN')} / g</div>
         </div>`
       },
     },
@@ -144,7 +148,7 @@ function buildOption() {
     yAxis: [
       {
         type: 'value',
-        name: 'Gold (Rs / 10 g)',
+        name: 'Gold (₹ / 10 g)',
         nameTextStyle: { color: goldLabel, fontSize: 11, fontWeight: 500, align: 'left' },
         position: 'left',
         min: goldRange.min,
@@ -164,7 +168,7 @@ function buildOption() {
       },
       {
         type: 'value',
-        name: 'Silver (Rs / g)',
+        name: 'Silver (₹ / g)',
         nameTextStyle: { color: silverLabel, fontSize: 11, fontWeight: 500, align: 'right' },
         position: 'right',
         min: silverRange.min,
@@ -183,7 +187,7 @@ function buildOption() {
     ],
     series: [
       {
-        name: 'Gold (Rs / 10 g)',
+        name: 'Gold (₹ / 10 g)',
         type: 'line',
         smooth: 0.35,
         symbol: 'circle',
@@ -191,7 +195,7 @@ function buildOption() {
         // A single saved reading has no line segment; show the point instead.
         showSymbol: goldSeries.length <= 15,
         emphasis: { focus: 'series' },
-        lineStyle: { color: '#a8741a', width: 2.5 },
+        lineStyle: { color: goldLine.value, width: 2.5 },
         areaStyle: {
           color: {
             type: 'linear',
@@ -209,14 +213,14 @@ function buildOption() {
         yAxisIndex: 0,
       },
       {
-        name: 'Silver (Rs / g)',
+        name: 'Silver (₹ / g)',
         type: 'line',
         smooth: 0.35,
         symbol: 'circle',
         symbolSize: 4,
         showSymbol: silverSeries.length <= 15,
         emphasis: { focus: 'series' },
-        lineStyle: { color: '#6b7280', width: 2, type: 'dashed' },
+        lineStyle: { color: silverLine.value, width: 2, type: 'dashed' },
         data: silverSeries,
         yAxisIndex: 1,
       },
@@ -315,12 +319,12 @@ watch(
     <div v-else ref="chartContainer" class="chart-wrap"></div>
     <div class="chart-legends">
       <span class="legend-row">
-        <span class="legend-swatch" style="background:#a8741a"></span>
-        <span>Gold (Rs per 10 g)</span>
+        <span class="legend-swatch" :style="{ background: goldLine }"></span>
+        <span>Gold (₹ per 10 g)</span>
       </span>
       <span class="legend-row">
-        <span class="legend-swatch legend-dashed" style="border-top:2px dashed #6b7280"></span>
-        <span>Silver (Rs per g)</span>
+        <span class="legend-swatch legend-dashed" :style="{ borderTop: `2px dashed ${silverLine}` }"></span>
+        <span>Silver (₹ per g)</span>
       </span>
     </div>
   </div>

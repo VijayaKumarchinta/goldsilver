@@ -29,7 +29,7 @@ export default {
     if (event.cron === "0 0 * * *") {
       // Bars first: they are derived from snapshots, and retention deletes
       // snapshots. Pruning before building would leave a permanent hole.
-      const bars = await rebuildDailyBars(env, 7);
+      const bars = await rebuildDailyBars(env, 2);
       const removed = await maintenance(env);
       console.log("maintenance", JSON.stringify({ bars, ...removed }));
       return;
@@ -44,7 +44,6 @@ export default {
 const RETENTION = {
   jobsDays: 14,
   snapshotsDays: 90,
-  generationsDays: 30,
   updatesDays: 7,
   slotsDays: 30,
 };
@@ -81,9 +80,6 @@ async function maintenance(env: Env): Promise<Record<string, number>> {
       "DELETE FROM fx_rates WHERE snapshot_id IN (SELECT id FROM snapshots WHERE captured_at < ?)",
     ).bind(snapshotCutoff),
     env.DB.prepare("DELETE FROM snapshots WHERE captured_at < ?").bind(snapshotCutoff),
-    env.DB.prepare("DELETE FROM ai_generations WHERE created_at < ?").bind(
-      iso(RETENTION.generationsDays),
-    ),
     env.DB.prepare("DELETE FROM telegram_updates WHERE seen_at < ?").bind(iso(RETENTION.updatesDays)),
   ];
 

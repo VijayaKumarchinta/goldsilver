@@ -1,0 +1,245 @@
+<script setup>
+import { computed, ref } from 'vue'
+import { money, pct } from '../utils/format.js'
+
+const props = defineProps({
+  metal: { type: String, required: true }, // 'gold' | 'silver'
+  quote: { type: Object, default: null },
+  day: { type: Object, default: null },
+  // Gold only: the backend's 24K/22K/18K rows from /api/prices/purity.
+  purity: { type: Array, default: () => [] },
+})
+
+const isGold = computed(() => props.metal === 'gold')
+const title = computed(() => (isGold.value ? 'Gold' : 'Silver'))
+const emoji = computed(() => (isGold.value ? '🥇' : '🥈'))
+const unit = computed(() => (isGold.value ? '24K' : '999'))
+
+const KARATS = ['24K', '22K', '18K']
+const karat = ref('24K')
+
+const purityRow = computed(() =>
+  props.purity.find((row) => row.label === `Gold ${karat.value}`) || null,
+)
+
+// The 24K price is the converted spot price, the same one Telegram sends.
+const spotPer10g = computed(() => {
+  const value = Number(props.quote?.inr_10g)
+  return Number.isFinite(value) ? value : null
+})
+
+const per10g = computed(() => {
+  if (!isGold.value || karat.value === '24K') return spotPer10g.value
+  const lot = Number(purityRow.value?.per_lot)
+  if (Number.isFinite(lot)) return lot
+  const factor = karat.value === '22K' ? 0.916 : 0.75
+  return spotPer10g.value === null ? null : spotPer10g.value * factor
+})
+
+const perGram = computed(() => {
+  if (isGold.value && karat.value !== '24K' && purityRow.value) {
+    const gram = Number(purityRow.value.per_gram)
+    if (Number.isFinite(gram)) return gram
+  }
+  return per10g.value === null ? null : per10g.value / 10
+})
+
+const change = computed(() => {
+  const open = Number(props.quote?.open)
+  if (!Number.isFinite(open) || open <= 0 || spotPer10g.value === null) return null
+  return ((spotPer10g.value - open) / open) * 100
+})
+
+const changeClass = computed(() => {
+  if (change.value === null || change.value === 0) return 'neutral'
+  return change.value > 0 ? 'up' : 'down'
+})
+
+const stale = computed(() => props.quote?.feed_status !== 'LIVE')
+
+const rangeText = computed(() => {
+  const low = Number(props.day?.low_inr_per_gram)
+  const high = Number(props.day?.high_inr_per_gram)
+  if (!Number.isFinite(low) || !Number.isFinite(high)) return ''
+  return `Today so far ${money(low)} – ${money(high)} per g`
+})
+
+function selectKarat(value) {
+  karat.value = value
+}
+</script>
+
+<template>
+  <article class="quote-card" :class="metal">
+    <header class="quote-head">
+      <div>
+        <p class="quote-eyebrow">{{ emoji }} SPOT · {{ unit }}</p>
+        <h2>{{ title }}</h2>
+      </div>
+      <span v-if="stale" class="quote-stale">Delayed</span>
+    </header>
+
+    <p class="quote-value">
+      <span v-if="per10g !== null">{{ money(per10g) }}</span>
+      <template v-else><span aria-hidden="true">–</span><span class="sr-only">{{ title }} price unavailable</span></template>
+      <small>per 10 g</small>
+    </p>
+
+    <p class="quote-change" :class="changeClass">
+      <template v-if="change !== null">
+        <strong>{{ pct(change) }}</strong>
+        <span>today</span>
+      </template>
+    </p>
+
+    <dl class="quote-facts">
+      <div>
+        <dt>Per gram</dt>
+        <dd>{{ perGram === null ? '–' : money(perGram) }}</dd>
+      </div>
+      <div v-if="rangeText">
+        <dt>Day range</dt>
+        <dd>{{ rangeText }}</dd>
+      </div>
+    </dl>
+
+    <div v-if="isGold" class="karat-switch" role="group" aria-label="Gold purity">
+      <button
+        v-for="option in KARATS"
+        :key="option"
+        type="button"
+        :aria-pressed="karat === option"
+        @click="selectKarat(option)"
+      >{{ option }}</button>
+    </div>
+  </article>
+</template>
+
+<style scoped>
+.quote-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px 22px 18px;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--gold);
+  border-radius: 11px;
+  background: var(--panel);
+}
+
+.quote-card.silver { border-top-color: var(--silver); }
+
+.quote-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.quote-eyebrow {
+  margin: 0;
+  color: var(--mute);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+.quote-head h2 {
+  margin: 4px 0 0;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.quote-stale {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--gold-soft);
+  color: var(--gold);
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.quote-value {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 0;
+  color: var(--ink);
+  font-size: clamp(32px, 4vw, 42px);
+  font-weight: 700;
+  letter-spacing: -.045em;
+  line-height: 1;
+}
+
+.quote-value small {
+  color: var(--mute);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.quote-change {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  margin: 0;
+  color: var(--mute);
+  font-size: 12px;
+}
+
+.quote-change.up { color: var(--up); }
+.quote-change.down { color: var(--down); }
+.quote-change.neutral { color: var(--ink-2); }
+.quote-change strong { font-size: 13px; }
+
+.quote-facts {
+  display: grid;
+  gap: 6px;
+  margin: 4px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.quote-facts div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.quote-facts dt { color: var(--mute); font-size: 11px; }
+.quote-facts dd { margin: 0; color: var(--ink-2); font-size: 12px; font-weight: 650; text-align: right; }
+
+.karat-switch {
+  display: inline-flex;
+  gap: 3px;
+  align-self: flex-start;
+  margin-top: auto;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.karat-switch button {
+  min-width: 48px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--mute);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.karat-switch button[aria-pressed="true"] {
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .1);
+}
+</style>

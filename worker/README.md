@@ -27,10 +27,9 @@ src/
   routes.ts           HTTP surface
   automation/tick.ts  the loop: fetch → store → slot → fan-out
   queue/              job enqueue/claim/finish and the delivery sweep
-  market/             provider snapshot, history, purity, anomaly
-  format/             Telegram MarkdownV2 message text
-  ai/                 Z.ai client, generator, number verifier
-  bot/                webhook router, commands, read-only questions
+  market/             provider snapshot, history, purity, bars, moves, targets
+  format/             five plain-text Telegram messages
+  bot/                webhook router, commands, subscriptions
   telegram/           Bot API transport and error classification
 migrations/           D1 schema, applied in order
 test/                 unit + D1 integration tests (vitest)
@@ -40,17 +39,17 @@ test/                 unit + D1 integration tests (vitest)
 
 | Expression | What it does |
 | --- | --- |
-| `* * * * *` | fetch the quote, archive on the chart cadence, claim due slots, fan out jobs, send up to `SWEEP_LIMIT` messages |
-| `0 0 * * *` | retention: old jobs, slots, snapshots, generations, update ids |
+| `* * * * *` | fetch the quote, archive every 5 minutes, claim due slots, fan out jobs, send up to `SWEEP_LIMIT` messages |
+| `0 0 * * *` | retention: old jobs, slots, snapshots and update ids |
 
 Two of the five triggers the free plan allows.
 
 Slots are idempotent by primary key, so the same minute never sends twice:
 
-- `periodic:10m:2026-12-02T05:10:00.000Z` — 10-minute subscribers
-- `periodic:hourly:2026-12-02T05:00:00.000Z` — hourly subscribers
-- `market:open:2026-12-02` / `market:close:2026-12-02` — boundary notices (IST date)
-- `alert:<symbol>:2026-12-02T05` — anomaly alerts, at most once per hour
+- `periodic:hourly:2026-12-02:15` — hourly subscribers, 08:00–22:00 IST
+- `daily:morning:2026-12-02` / `daily:evening:2026-12-02` — twice-daily messages
+- `alert:<symbol>:2026-12-02T05` — 1% moves, at most once per UTC hour
+- `target:<id>` — one per price target
 
 ## Configuration
 
@@ -61,18 +60,16 @@ Vars live in `wrangler.toml`. Secrets never do.
 npx wrangler secret put TELEGRAM_BOT_TOKEN
 npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
 npx wrangler secret put ADMIN_TOKEN
-npx wrangler secret put LLM_API_KEY        # only when AI_MESSAGE_ENABLED=1
 ```
 
 | Var | Default | Meaning |
 | --- | --- | --- |
-| `UPDATE_INTERVAL_MINUTES` | `10` | delivery cadence for `hourly` subscribers |
-| `CHART_SNAPSHOT_MINUTES` | `5` | history granularity |
-| `FEED_STALE_SECONDS` | `300` | a reading older than this is rejected |
+| `MARKET_DATA_STALE_SECONDS` | `180` | a source quote older than this is not live (`FEED_STALE_SECONDS` is a deprecated alias) |
+| `FX_STALE_SECONDS` | `300` | how old the USD/INR rate may be |
+| `ALERT_MOVE_PERCENT` | `1` | percent move in 60 minutes that alerts |
+| `DAILY_MESSAGE_CAP` | `15` | scheduled messages per chat per IST day |
 | `SWEEP_LIMIT` | `12` | messages per tick; bounds D1 subrequests |
-| `AI_MESSAGE_ENABLED` | `0` | turn on Z.ai commentary |
-| `LLM_PROVIDER` / `LLM_MODEL` | `zai` / `glm-4.7-flash` | free model by default |
-| `ALLOWED_ORIGIN` | `*` | CORS origin for the dashboard |
+| `ALLOWED_ORIGIN` | Pages host | CORS origin for the dashboard |
 
 ## First deploy
 
@@ -96,7 +93,6 @@ Set the secrets (never in source, always via `wrangler secret put`):
 npx wrangler secret put TELEGRAM_BOT_TOKEN
 npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
 npx wrangler secret put ADMIN_TOKEN
-npx wrangler secret put LLM_API_KEY        # only when AI_MESSAGE_ENABLED=1
 ```
 
 Then register the Telegram webhook:
@@ -145,8 +141,9 @@ rather than mocks.
 | --- | --- |
 | `GET /health` | public liveness |
 | `GET /api/health/ready` | public readiness: 503 when D1 or the feed is stale |
-| `GET /api/prices/latest`, `/api/prices/history`, `/api/prices/chart/:symbol` | public, dashboard reads |
-| `GET /api/logs` | public; usernames and chat ids only with `X-Admin-Token` |
+| `GET /api/prices/latest`, `/api/prices/today`, `/api/prices/purity`, `/api/prices/chart/<range>` (1D, 7D, 30D) | public, dashboard reads |
+| `GET /api/config` | public, cadence and tax labels |
+| `GET /api/logs` | `X-Admin-Token` |
 | `GET /api/admin/stats`, `/api/telegram/health` | `X-Admin-Token` |
 | `POST /api/telegram/webhook` | `X-Telegram-Bot-Api-Secret-Token` |
 

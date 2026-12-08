@@ -19,7 +19,7 @@ async function reset(): Promise<void> {
 
 async function addChat(
   chatId: number,
-  cadence = "10m",
+  cadence = "daily",
   enabled = 1,
   metals = '["gold","silver"]',
 ): Promise<void> {
@@ -69,25 +69,25 @@ describe("enqueue", () => {
   });
 
   it("fans out to active subscribers of the cadence only", async () => {
-    await addChat(1, "10m");
+    await addChat(1, "daily");
     await addChat(2, "hourly");
-    await addChat(3, "10m", 0);
+    await addChat(3, "daily", 0);
     const id = await saveSnapshot(workerEnv, snapshot, "periodic_update");
 
-    expect(await enqueueForCadence(workerEnv, "10m", id, "periodic", "periodic:10m:y")).toBe(1);
+    expect(await enqueueForCadence(workerEnv, "daily", id, "periodic", "periodic:daily:y")).toBe(1);
   });
 
   it("puts each subscriber's metal choice in the job payload", async () => {
-    await addChat(1, "10m", 1, '["gold"]');
-    await addChat(2, "10m", 1, "[]");
+    await addChat(1, "daily", 1, '["gold"]');
+    await addChat(2, "daily", 1, "[]");
     const id = await saveSnapshot(workerEnv, snapshot, "periodic_update");
 
-    await enqueueForCadence(workerEnv, "10m", id, "periodic", "periodic:10m:z");
+    await enqueueForCadence(workerEnv, "daily", id, "periodic", "periodic:daily:z");
     const rows = await db.prepare(
       "SELECT chat_id, payload FROM jobs ORDER BY chat_id",
     ).all<{ chat_id: number; payload: string }>();
 
-    expect(JSON.parse(rows.results[0].payload).metals).toEqual(["gold"]);
+    expect(JSON.parse(rows.results[0].payload)).toMatchObject({ metals: ["gold"], cadence: "daily" });
     // A corrupt or empty selection must fall back to both, never send nothing.
     expect(JSON.parse(rows.results[1].payload).metals).toEqual(["gold", "silver"]);
   });

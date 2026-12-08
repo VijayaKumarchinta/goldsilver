@@ -20,6 +20,9 @@ import {
 
 export type { MetalSymbol, Snapshot } from "./snapshot.js";
 
+/** Chart snapshots are written every five minutes; the payload says so too. */
+const SNAPSHOT_INTERVAL_MINUTES = 5;
+
 interface LiveRow {
   captured_at: string;
   gold_usd_per_oz: number;
@@ -226,7 +229,7 @@ export async function latestSnapshot(env: Env, now: Date = new Date()): Promise<
 
   const opens = await todayOpen(env.DB, now);
   const market = marketState(now, holidaysFor(env));
-  const interval = num(env.UPDATE_INTERVAL_MINUTES, 10);
+  const interval = SNAPSHOT_INTERVAL_MINUTES;
   const threshold = feedStaleSeconds(env);
   const xauFeed = statusFromAge(row.gold_observed_at, row.captured_at, now, threshold);
   const xagFeed = statusFromAge(row.silver_observed_at, row.captured_at, now, threshold);
@@ -321,7 +324,7 @@ export async function latestSnapshot(env: Env, now: Date = new Date()): Promise<
  */
 export function refreshSnapshot(env: Env, snapshot: Snapshot, now: Date = new Date()): Snapshot {
   const market = marketState(now, holidaysFor(env));
-  const interval = num(env.UPDATE_INTERVAL_MINUTES, 10);
+  const interval = SNAPSHOT_INTERVAL_MINUTES;
   const threshold = feedStaleSeconds(env);
   const statusOf = (symbol: MetalSymbol): FeedStatus => {
     const metal = snapshot.metals[symbol];
@@ -511,7 +514,7 @@ export async function loadSnapshot(env: Env, snapshotId: number): Promise<Snapsh
 export function snapshotFromQuote(env: Env, quote: Quote, opens: Partial<Record<MetalSymbol, number>>, now: Date): Snapshot {
   return buildSnapshot(quote, opens, now, {
     holidays: holidaysFor(env),
-    intervalMinutes: num(env.UPDATE_INTERVAL_MINUTES, 10),
+    intervalMinutes: SNAPSHOT_INTERVAL_MINUTES,
     feedStatus: "LIVE",
     tax: taxRates(env),
   });

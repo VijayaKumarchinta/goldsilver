@@ -1,7 +1,7 @@
 // Daily bars, derived from stored snapshots.
 //
 // A bar is one IST day of a metal: open, high, low and close in INR per gram.
-// It is computed once per day and stored, so a 1Y chart does not depend on the
+// It is computed once per day and stored, so a longer chart does not depend on the
 // 90-day snapshot retention and a digest cannot disagree with the chart.
 
 import { all, run } from "../db.js";

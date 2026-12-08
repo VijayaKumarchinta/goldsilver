@@ -77,24 +77,24 @@ describe("S7.3 /api/config reports this deployment's rates", () => {
 });
 
 describe("S7.1 a group's settings are admin-only", () => {
-  it("refuses a non-admin and lets an administrator through", async () => {
+  it("refuses a non-admin and lets an administrator see the settings", async () => {
     memberStatus = "member";
-    const refused = await sendGroup("/settings gold hourly");
+    const refused = await sendGroup("/settings");
     expect(refused).toContain("administrator");
     expect(await getSubscription(workerEnv, 5001)).toBeNull();
 
     memberStatus = "administrator";
-    const allowed = await sendGroup("/settings gold hourly");
+    const allowed = await sendGroup("/settings");
+    expect(allowed).toContain("Your settings");
     expect(allowed).not.toContain("administrator");
-    const sub = await getSubscription(workerEnv, 5001);
-    expect(sub?.cadence).toBe("hourly");
   });
 
   it("treats a failed lookup as no permission", async () => {
     // Every call fails, including the reply itself: what matters is that the
-    // subscription was not changed.
+    // settings were not shown or changed.
     vi.stubGlobal("fetch", async () => new Response("boom", { status: 500 }));
-    await sendGroup("/subscribe gold");
+    const text = await sendGroup("/settings");
+    expect(text).toBe("");
     expect(await getSubscription(workerEnv, 5001)).toBeNull();
   });
 });

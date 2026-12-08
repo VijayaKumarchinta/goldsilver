@@ -98,6 +98,35 @@ export function formatIstTime(iso: string | null | undefined): string {
   return `${time12(p.hour, p.minute)} IST`;
 }
 
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/** "15:00 IST" - 24-hour clock label for the next-update line. */
+export function formatIstClock(at: Date): string {
+  const p = istParts(at);
+  return `${pad2(p.hour)}:${pad2(p.minute)} IST`;
+}
+
+/** "Tue" - short IST weekday, used when the next send is not today. */
+export function formatIstDayShort(at: Date): string {
+  return new Intl.DateTimeFormat("en-GB", { timeZone: IST, weekday: "short" }).format(at);
+}
+
+/** "9 Dec" - the message header date, without the year. */
+export function formatIstShortDate(iso: string | Date): string {
+  const at = typeof iso === "string" ? new Date(iso) : iso;
+  if (Number.isNaN(at.getTime())) return "";
+  const p = istParts(at);
+  return `${p.day} ${MONTHS[p.month - 1]}`;
+}
+
+/** UTC instant of the start of the IST day containing `now`, for a daily cap. */
+export function istDayStartIso(now: Date): string {
+  const p = istParts(now);
+  return new Date(Date.UTC(p.year, p.month - 1, p.day) - 5.5 * 3600_000).toISOString();
+}
+
 /** "Mon 07 Dec, 04:30 AM IST" - next open. */
 export function formatIstWeekday(iso: string | null | undefined): string {
   if (!iso) return "";

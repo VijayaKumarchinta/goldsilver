@@ -1,13 +1,23 @@
-// One delivery sweep. Jobs are claimed atomically, messages are generated from
-// the stored snapshot, and every outcome is written in a single batch so a
-// sweep costs a bounded number of queries.
+// One delivery sweep. Jobs are claimed atomically, messages are built from the
+// stored snapshot, and every outcome is written in a single batch so a sweep
+// costs a bounded number of queries.
 
 import { num } from "../env.js";
 import type { Env } from "../env.js";
-import { generateText } from "../ai/generator.js";
+import { nextSendLabel } from "../config.js";
+import { normalizeMetals, type MetalName } from "../metals.js";
+import { parseHolidays } from "../market/calendar.js";
+import { latestBar, todayStats, type TodayStats } from "../market/bars.js";
 import { loadSnapshot, refreshSnapshot, type Snapshot } from "../market/store.js";
+import { isPaused } from "../settings.js";
 import { sendMessage, type SendOutcome } from "../telegram/api.js";
-import { createRateLimiter } from "./rate_limiter.js";
+import {
+  formatAlertMessage,
+  formatEveningMessage,
+  formatMorningMessage,
+  formatPriceMessage,
+  formatTargetMessage,
+} from "../format/message.js";
 import { batch } from "../db.js";
 import { MAX_ATTEMPTS, claimJobs, finishStatement, reclaimStale, type JobRow } from "./jobs.js";
 
@@ -30,41 +40,31 @@ function terminalStatement(env: Env, chatId: number): Array<{ sql: string; param
   ];
 }
 
-/**
- * Tell a chat that delivery is failing, at most once per hour.
- *
- * The hourly bucket in the slot key gives the rate limit through the queue's
- * own unique constraint, so a long outage produces one notice an hour instead
- * of one per failed send. The notice is never generated for a notice, so an
- * outage cannot produce notices about notices.
- */
-function failureNoticeStatement(
-  job: JobRow,
-  now: Date,
-): { sql: string; params?: unknown[] } | null {
-  if (job.kind === "failure_notice") return null;
-  const bucket = now.toISOString().slice(0, 13);
-  const iso = now.toISOString();
-  return {
-    sql: `INSERT INTO jobs
-            (chat_id, snapshot_id, kind, slot_key, payload, status, next_attempt_at, created_at, updated_at)
-          VALUES (?, ?, 'failure_notice', ?, '{}', 'pending', ?, ?, ?)
-          ON CONFLICT (chat_id, kind, slot_key) DO NOTHING`,
-    params: [job.chat_id, job.snapshot_id, `failure_notice:${job.chat_id}:${bucket}`, iso, iso, iso],
-  };
-}
-
 export async function dispatchPending(env: Env, now: Date = new Date()): Promise<SweepResult> {
   const result: SweepResult = { claimed: 0, sent: 0, retry: 0, failed: 0, dead: 0 };
   if (!env.TELEGRAM_BOT_TOKEN) return result;
-
-  // Create the rate limiter once per sweep (it is stateless beyond its bucket).
-  const rateLimiter = createRateLimiter(env);
 
   await reclaimStale(env, now);
   const jobs = await claimJobs(env, num(env.SWEEP_LIMIT, 12), now);
   result.claimed = jobs.length;
   if (jobs.length === 0) return result;
+
+  // One label per cadence, not one per job: every subscriber of a cadence sees
+  // the same next-send time, and the sweep may hold many of them.
+  const paused = await isPaused(env);
+  const holidays = parseHolidays(env.MARKET_HOLIDAYS);
+  const labels = new Map<string, string>();
+
+  // Daily summaries need one stored read each, not one per subscriber.
+  const needsMorning = jobs.some((job) => job.kind === "daily_morning");
+  const needsEvening = jobs.some((job) => job.kind === "daily_evening");
+  const previousClose: Partial<Record<MetalName, number | null>> = {};
+  if (needsMorning) {
+    const [gold, silver] = await Promise.all([latestBar(env, "XAU"), latestBar(env, "XAG")]);
+    previousClose.gold = gold ? gold.close_inr_per_gram * 10 : null;
+    previousClose.silver = silver ? silver.close_inr_per_gram * 10 : null;
+  }
+  const eveningStats: TodayStats | null = needsEvening ? await todayStats(env, now) : null;
 
   // Every job in one slot shares a snapshot, so it is loaded once per sweep.
   const snapshots = new Map<number, Snapshot | null>();
@@ -91,16 +91,45 @@ export async function dispatchPending(env: Env, now: Date = new Date()): Promise
       payload = {};
     }
 
-    const generated = await generateText(env, snapshot, job.kind, job.slot_key, payload);
+    const cadence = typeof payload.cadence === "string" ? payload.cadence : "";
+    let label = labels.get(cadence);
+    if (label === undefined) {
+      label = nextSendLabel(cadence, now, { paused, holidays });
+      labels.set(cadence, label);
+    }
+
+    const metals = normalizeMetals(payload.metals);
+    const next_update = label || undefined;
+    const reason =
+      typeof payload.reason === "string" && payload.reason.trim()
+        ? payload.reason
+        : "Price move detected";
+    const symbol = typeof payload.symbol === "string" ? payload.symbol : undefined;
+
+    let text: string;
+    switch (job.kind) {
+      case "alert":
+        text = formatAlertMessage(reason, snapshot, { symbol, next_update });
+        break;
+      case "price_target":
+        text = formatTargetMessage(reason, { next_update });
+        break;
+      case "daily_morning":
+        text = formatMorningMessage(snapshot, { metals, next_update, previous_close: previousClose });
+        break;
+      case "daily_evening":
+        text = formatEveningMessage(snapshot, eveningStats ?? { bar_date: "", complete: false, gold: null, silver: null }, {
+          metals,
+          next_update,
+        });
+        break;
+      default:
+        text = formatPriceMessage(snapshot, job.kind, { metals, next_update });
+    }
+
     // Plain text only: no parse_mode, so Telegram cannot reject the body for
     // an unescaped character. The formatter adds no markup at all.
-    const outcome: SendOutcome = await sendMessage(
-      env,
-      job.chat_id,
-      generated.text,
-      { markdown: false },
-      rateLimiter,
-    );
+    const outcome: SendOutcome = await sendMessage(env, job.chat_id, text, { markdown: false });
 
     statements.push(...finishStatementAsStatements(env, job, outcome, now));
     if (outcome.ok) {
@@ -112,11 +141,10 @@ export async function dispatchPending(env: Env, now: Date = new Date()): Promise
       // explains the block when the user comes back.
       statements.push(...terminalStatement(env, job.chat_id));
       result.dead += 1;
+    } else if (job.attempts >= MAX_ATTEMPTS) {
+      result.failed += 1;
     } else {
-      if (job.attempts >= MAX_ATTEMPTS) result.failed += 1;
-      else result.retry += 1;
-      const notice = failureNoticeStatement(job, now);
-      if (notice) statements.push(notice);
+      result.retry += 1;
     }
   }
 
@@ -135,13 +163,4 @@ function finishStatementAsStatements(
   const stmt = finishStatement(env, job, outcome, now);
   if (stmt.sql) return [stmt];
   return [];
-}
-
-function retryDelay(attempts: number, retryAfter?: number): number {
-  if (retryAfter !== undefined && Number.isFinite(retryAfter)) {
-    return Math.max(5, Math.min(Math.round(retryAfter), 3600));
-  }
-  const BACKOFF_SECONDS = [30, 120, 480];
-  const index = Math.min(Math.max(attempts, 1), BACKOFF_SECONDS.length) - 1;
-  return BACKOFF_SECONDS[index];
 }

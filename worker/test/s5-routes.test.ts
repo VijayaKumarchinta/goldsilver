@@ -15,6 +15,7 @@ async function reset(): Promise<void> {
 
 beforeEach(async () => {
   await reset();
+  (workerEnv as unknown as { ADMIN_TOKEN?: string }).ADMIN_TOKEN = "secret";
 });
 
 describe("S5.3 the chart endpoint refuses an unsupported range", () => {
@@ -26,66 +27,57 @@ describe("S5.3 the chart endpoint refuses an unsupported range", () => {
     expect(response.status).toBe(400);
     const body = (await response.json()) as { error: string; supported: string[] };
     expect(body.error).toBe("unsupported_range");
-    expect(body.supported).toContain("7D");
+    expect(body.supported).toEqual(["1D", "7D", "30D"]);
   });
 
-  it("serves a supported range under both URL prefixes", async () => {
-    // The dashboard calls the prefix without /api, because its base URL is the
-    // worker root. Stripping only the /api form made every dashboard chart a
-    // 400 once the silent 7D fallback was removed.
-    for (const prefix of ["/api/prices/chart", "/prices/chart"]) {
+  it("serves a supported range", async () => {
+    for (const range of ["1D", "7D", "30D"]) {
       const response = await handleRequest(
-        new Request(`https://example.com${prefix}/1D`),
+        new Request(`https://example.com/api/prices/chart/${range}`),
         workerEnv,
       );
       expect(response.status).toBe(200);
-      const body = (await response.json()) as { labels: unknown[]; error?: string };
-      expect(body.error).toBeUndefined();
+      const body = (await response.json()) as { labels: unknown[] };
       expect(Array.isArray(body.labels)).toBe(true);
     }
   });
 
-  it("rejects an unsupported range under both URL prefixes", async () => {
-    for (const prefix of ["/api/prices/chart", "/prices/chart"]) {
-      const response = await handleRequest(
-        new Request(`https://example.com${prefix}/2Y`),
-        workerEnv,
-      );
-      expect(response.status).toBe(400);
-    }
-  });
-
-  it("still serves a supported range", async () => {
+  it("no longer serves the duplicate unprefixed route", async () => {
     const response = await handleRequest(
-      new Request("https://example.com/api/prices/chart/7D"),
+      new Request("https://example.com/prices/chart/1D"),
       workerEnv,
     );
-    expect(response.status).toBe(200);
-    const body = (await response.json()) as { labels: unknown[] };
-    expect(Array.isArray(body.labels)).toBe(true);
+    expect(response.status).toBe(404);
   });
 });
 
-describe("S5.2 /api/calc uses the same arithmetic as the bot", () => {
-  it("values a weight with purity, making and GST", async () => {
+describe("S5.1 trimmed and guarded routes", () => {
+  it("removes /api/calc", async () => {
     const response = await handleRequest(
-      new Request(
-        "https://example.com/api/calc?price=1000&qty=10&unit=g&purity=22K&making=10&gst=3",
-      ),
+      new Request("https://example.com/api/calc?price=1000&qty=1&unit=g"),
       workerEnv,
     );
-    expect(response.status).toBe(200);
-    const body = (await response.json()) as { metalInr: number; totalInr: number };
-    // 1000 * 10 * 0.916 = 9160; making 10% = 916; GST 3% of 10076 = 302.28
-    expect(body.metalInr).toBeCloseTo(9160, 2);
-    expect(body.totalInr).toBeCloseTo(10378.28, 2);
+    expect(response.status).toBe(404);
   });
 
-  it("returns 400 for an unknown unit rather than guessing grams", async () => {
-    const response = await handleRequest(
-      new Request("https://example.com/api/calc?price=1000&qty=1&unit=pound"),
+  it("requires the admin token for the delivery log", async () => {
+    const refused = await handleRequest(new Request("https://example.com/api/logs"), workerEnv);
+    expect(refused.status).toBe(403);
+
+    const allowed = await handleRequest(
+      new Request("https://example.com/api/logs", { headers: { "X-Admin-Token": "secret" } }),
       workerEnv,
     );
-    expect(response.status).toBe(400);
+    expect(allowed.status).toBe(200);
+  });
+
+  it("publishes three cadences and the two send hours", async () => {
+    const response = await handleRequest(new Request("https://example.com/api/config"), workerEnv);
+    const body = (await response.json()) as {
+      cadences: Array<{ id: string }>;
+      send_hours_ist: number[];
+    };
+    expect(body.cadences.map((entry) => entry.id)).toEqual(["daily", "hourly", "alerts_only"]);
+    expect(body.send_hours_ist).toEqual([9, 23]);
   });
 });
