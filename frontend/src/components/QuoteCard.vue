@@ -199,7 +199,7 @@ const hasBasis = computed(() =>
   border-top: 3px solid var(--gold);
   border-radius: 14px;
   background: var(--panel);
-  box-shadow: 0 1px 2px rgba(36, 35, 31, .04), 0 6px 20px rgba(36, 35, 31, .05);
+  box-shadow: var(--shadow);
 }
 
 .quote-card.silver { border-top-color: var(--silver); }
@@ -224,6 +224,7 @@ const hasBasis = computed(() =>
   font-family: Georgia, 'Times New Roman', serif;
   font-size: 18px;
   font-weight: 700;
+  letter-spacing: -.01em;
 }
 
 .quote-purity-chip {
@@ -262,7 +263,7 @@ const hasBasis = computed(() =>
   gap: 6px;
   margin: 0;
   color: var(--ink);
-  font-size: clamp(34px, 4vw, 46px);
+  font-size: clamp(36px, 4.2vw, 48px);
   font-weight: 650;
   letter-spacing: -.03em;
   line-height: 1;

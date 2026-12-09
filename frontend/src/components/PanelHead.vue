@@ -31,7 +31,7 @@ defineProps({
 
 .panel-eyebrow {
   margin: 0 0 6px;
-  color: var(--gold);
+  color: var(--ink-2);
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.12em;

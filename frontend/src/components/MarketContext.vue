@@ -65,7 +65,7 @@ const sourceTime = computed(() => {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 1px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--line);
   overflow: hidden;
 }
@@ -74,7 +74,7 @@ const sourceTime = computed(() => {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 10px 12px;
+  padding: 12px 14px;
   background: var(--panel);
 }
 
@@ -88,8 +88,8 @@ const sourceTime = computed(() => {
 
 .context-value {
   color: var(--ink);
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 16px;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
@@ -99,7 +99,7 @@ const sourceTime = computed(() => {
 
 .context-time {
   color: var(--mute);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 @media (max-width: 900px) {

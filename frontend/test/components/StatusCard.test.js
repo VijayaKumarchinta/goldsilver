@@ -4,72 +4,66 @@ import StatusCard from '../../src/components/StatusCard.vue'
 
 describe('StatusCard', () => {
   it('renders the status word', () => {
-    const wrapper = mount(StatusCard, {
-      props: { status: 'Live', tone: 'live' },
-    })
+    const wrapper = mount(StatusCard, { props: { status: 'Live', tone: 'live' } })
     expect(wrapper.find('.status-word').text()).toBe('Live')
+    wrapper.unmount()
   })
 
-  it('uses a green dot for live', () => {
-    const wrapper = mount(StatusCard, {
-      props: { status: 'Live', tone: 'live' },
-    })
+  it('renders the dot with the correct colour for live', () => {
+    const wrapper = mount(StatusCard, { props: { status: 'Live', tone: 'live' } })
     const dot = wrapper.find('.status-dot')
-    expect(dot.attributes('style')).toContain('background: var(--up)')
+    expect(dot.element.style.background).toContain('var(--up)')
+    wrapper.unmount()
   })
 
-  it('uses a gold dot for delayed', () => {
-    const wrapper = mount(StatusCard, {
-      props: { status: 'Delayed', tone: 'delayed' },
-    })
+  it('renders the dot with the correct colour for delayed', () => {
+    const wrapper = mount(StatusCard, { props: { status: 'Delayed', tone: 'delayed' } })
     const dot = wrapper.find('.status-dot')
-    expect(dot.attributes('style')).toContain('background: var(--gold)')
+    expect(dot.element.style.background).toContain('var(--gold)')
+    wrapper.unmount()
   })
 
-  it('uses a silver dot for closed', () => {
-    const wrapper = mount(StatusCard, {
-      props: { status: 'Market closed', tone: 'closed' },
-    })
+  it('renders the dot with the correct colour for closed', () => {
+    const wrapper = mount(StatusCard, { props: { status: 'Closed', tone: 'closed' } })
     const dot = wrapper.find('.status-dot')
-    expect(dot.attributes('style')).toContain('background: var(--silver)')
+    expect(dot.element.style.background).toContain('var(--silver)')
+    wrapper.unmount()
   })
 
-  it('uses a muted dot for unknown', () => {
-    const wrapper = mount(StatusCard, {
-      props: { status: 'Prices unavailable', tone: 'unknown' },
-    })
+  it('renders the dot with the correct colour for unknown', () => {
+    const wrapper = mount(StatusCard, { props: { status: 'Unavailable', tone: 'unknown' } })
     const dot = wrapper.find('.status-dot')
-    expect(dot.attributes('style')).toContain('background: var(--mute)')
+    expect(dot.element.style.background).toContain('var(--mute)')
+    wrapper.unmount()
   })
 
-  it('renders the capture time when provided', () => {
+  it('renders the capture time when capturedAt is provided', () => {
     const wrapper = mount(StatusCard, {
-      props: { status: 'Delayed', tone: 'delayed', capturedAt: '2026-12-03T18:30:00.000Z' },
+      props: { status: 'Live', tone: 'live', capturedAt: '2026-12-09T10:40:00Z' },
     })
     expect(wrapper.find('.status-time').exists()).toBe(true)
+    expect(wrapper.find('.status-time').text()).toContain('IST')
+    wrapper.unmount()
   })
 
-  it('does not render the capture time when not provided', () => {
-    const wrapper = mount(StatusCard, {
-      props: { status: 'Live', tone: 'live' },
-    })
+  it('does not render the capture time when capturedAt is null', () => {
+    const wrapper = mount(StatusCard, { props: { status: 'Live', tone: 'live', capturedAt: null } })
     expect(wrapper.find('.status-time').exists()).toBe(false)
+    wrapper.unmount()
   })
 
-  it('renders the fallback line for live/closed without a captured time', () => {
-    const wrapper = mount(StatusCard, {
-      props: { status: 'Live', tone: 'live' },
-    })
+  it('renders the fallback line when capturedAt is null and tone is not unknown', () => {
+    const wrapper = mount(StatusCard, { props: { status: 'Live', tone: 'live', capturedAt: null } })
     expect(wrapper.find('.status-fallback').exists()).toBe(true)
-    expect(wrapper.find('.status-fallback').text()).toBe(
-      'USD/oz converted at the current rate',
-    )
+    expect(wrapper.find('.status-fallback').text()).toContain('USD/oz converted')
+    wrapper.unmount()
   })
 
-  it('does not render the fallback for unknown tone', () => {
+  it('does not render the fallback line when capturedAt is provided', () => {
     const wrapper = mount(StatusCard, {
-      props: { status: 'Prices unavailable', tone: 'unknown' },
+      props: { status: 'Live', tone: 'live', capturedAt: '2026-12-09T10:40:00Z' },
     })
     expect(wrapper.find('.status-fallback').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

@@ -13,10 +13,15 @@ const href = computed(() => (username ? `https://t.me/${username}?start=web` : '
     <div>
       <p class="cta-eyebrow">TELEGRAM</p>
       <h2 id="telegram-title">Get prices on Telegram</h2>
-      <p>Twice a day at 09:00 and 23:00 IST, hourly during market hours, or only when a metal moves 1% in an hour. Pick the schedule with <code>/settings</code>.</p>
+      <p class="cta-schedule">
+        <span>Daily 09:00 &amp; 23:00</span>
+        <span>Hourly 08:00–20:00</span>
+        <span>1% move alerts</span>
+      </p>
+      <p>Pick the schedule with <code>/settings</code>.</p>
     </div>
     <a class="cta-button" :href="href" target="_blank" rel="noopener noreferrer">
-      Open the bot
+      {{ username ? `Open @${username}` : 'Open the bot' }}
       <span aria-hidden="true">→</span>
       <span class="sr-only"> (opens Telegram in a new tab)</span>
     </a>
@@ -51,12 +56,27 @@ const href = computed(() => (username ? `https://t.me/${username}?start=web` : '
   letter-spacing: -.02em;
 }
 
-.telegram-cta p {
-  max-width: 68ch;
-  margin: 0;
-  color: var(--ink-2);
+.telegram-cta p { margin: 0; color: var(--ink-2); font-size: 12px; line-height: 1.6; }
+
+.cta-schedule {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 0 0 8px;
   font-size: 12px;
-  line-height: 1.6;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.cta-schedule span {
+  display: inline-flex;
+  align-items: center;
+}
+
+.cta-schedule span:not(:last-child)::after {
+  content: '·';
+  margin-left: 12px;
+  color: var(--mute);
 }
 
 .telegram-cta code {

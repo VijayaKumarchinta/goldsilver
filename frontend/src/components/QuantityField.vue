@@ -126,9 +126,9 @@ export default {
 }
 
 .quantity-input {
-  flex: 0 0 80px;
+  flex: 0 0 90px;
   min-height: 44px;
-  padding: 8px 6px;
+  padding: 7px 8px;
   border: 1px solid var(--line-strong);
   border-radius: 6px;
   background: var(--bg);
@@ -137,10 +137,16 @@ export default {
   font-size: 14px;
   font-variant-numeric: tabular-nums;
   text-align: right;
+  transition: border-color .16s ease;
 }
 
 .quantity-input-invalid {
   border-color: var(--down);
+}
+
+.quantity-input-invalid:focus {
+  border-color: var(--down);
+  box-shadow: 0 0 0 2px var(--down-bg);
 }
 
 .quantity-suffix {
@@ -167,10 +173,17 @@ export default {
   font-weight: 700;
   text-align: center;
   cursor: pointer;
+  transition: background-color .16s ease, color .16s ease;
 }
 
 .quantity-preset:hover {
   background: var(--panel);
+  color: var(--ink-2);
+}
+
+.quantity-preset:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .quantity-error {

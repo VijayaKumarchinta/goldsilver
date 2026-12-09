@@ -39,11 +39,12 @@ const timeLabel = computed(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 250px;
-  padding: 11px 14px;
+  min-width: 200px;
+  padding: 9px 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--panel);
+  flex: 1;
 }
 
 .status-body {
@@ -51,6 +52,7 @@ const timeLabel = computed(() => {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  flex: 1;
 }
 
 .status-word {
@@ -72,7 +74,7 @@ const timeLabel = computed(() => {
 .status-dot {
   width: 9px;
   height: 9px;
-  flex: none;
+  flex: 0 0 9px;
   border-radius: 50%;
 }
 </style>

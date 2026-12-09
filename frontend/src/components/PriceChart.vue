@@ -12,6 +12,7 @@ const props = defineProps({
 const chartContainer = ref(null)
 let chartInstance = null
 let echartsModule = null
+let visibilityObserver = null
 
 const { theme } = useTheme()
 const isDark = computed(() => theme.value === 'dark')
@@ -32,6 +33,16 @@ function currentOption() {
   })
 }
 
+function ensureEchartsModule() {
+  if (!echartsModule) {
+    // The setup module registers only the line chart, grid, tooltip and legend,
+    // so the rest of ECharts is not shipped. It must use static imports there:
+    // a namespace import cannot be tree-shaken.
+    echartsModule = (import('../composables/echartsSetup.js')).default
+  }
+  return echartsModule
+}
+
 async function initChart() {
   if (chartInstance) return
   if (!chartContainer.value) return
@@ -40,17 +51,17 @@ async function initChart() {
     setTimeout(initChart, 100)
     return
   }
-  if (!echartsModule) {
-    // The setup module registers only the line chart, grid, tooltip and legend,
-    // so the rest of ECharts is not shipped. It must use static imports there:
-    // a namespace import cannot be tree-shaken.
-    echartsModule = (await import('../composables/echartsSetup.js')).default
-  }
-  chartInstance = echartsModule.init(el)
-  observeSize(el)
-  const option = currentOption()
-  if (option) {
-    chartInstance.setOption(option, { notMerge: true })
+  try {
+    const module = await ensureEchartsModule()
+    chartInstance = module.init(el)
+    observeSize(el)
+    const option = currentOption()
+    if (option) {
+      chartInstance.setOption(option, { notMerge: true })
+    }
+  } catch (e) {
+    // ECharts failed to load; the placeholder remains visible.
+    console.error('Chart init failed:', e)
   }
 }
 
@@ -85,9 +96,24 @@ function handleResize() {
   }, 100)
 }
 
+function startVisibilityObserver() {
+  if (typeof IntersectionObserver === 'undefined' || !chartContainer.value) return
+  visibilityObserver = new IntersectionObserver(
+    (entries) => {
+      if (entries[0].isIntersecting) {
+        visibilityObserver?.disconnect()
+        initChart()
+      }
+    },
+    { rootMargin: '200px' },
+  )
+  visibilityObserver.observe(chartContainer.value)
+}
+
 onMounted(() => {
-  initChart()
   window.addEventListener('resize', handleResize)
+  // Defer ECharts load until the chart is within 200px of the viewport.
+  startVisibilityObserver()
 })
 
 onUnmounted(() => {
@@ -95,6 +121,8 @@ onUnmounted(() => {
   if (resizeTimer) clearTimeout(resizeTimer)
   resizeObserver?.disconnect()
   resizeObserver = null
+  visibilityObserver?.disconnect()
+  visibilityObserver = null
   if (chartInstance) {
     chartInstance.dispose()
     chartInstance = null

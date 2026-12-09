@@ -87,11 +87,21 @@ const groupLabel = computed(() => props.label || props.name)
   letter-spacing: 0.04em;
   cursor: pointer;
   line-height: 1.2;
+  transition: background-color .16s ease, color .16s ease;
+}
+
+.segmented-option:hover {
+  color: var(--ink-2);
 }
 
 .segmented-option-selected {
-  background: var(--panel);
-  color: var(--ink);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  background: var(--gold-soft);
+  color: var(--gold);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .1);
+}
+
+.segmented-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 </style>

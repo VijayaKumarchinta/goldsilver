@@ -8,16 +8,22 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test test/*.test.js",
-    "test:unit": "vitest run"
+    "test:unit": "vitest run",
+    "lint": "eslint src test --ext .js,.vue",
+    "format": "prettier --write src test *.md"
   },
   "dependencies": {
     "echarts": "^6.1.0",
     "vue-echarts": "^8.3.2"
   },
   "devDependencies": {
+    "@babel/eslint-parser": "^8.1.5",
     "@vitejs/plugin-vue": "^6.0.10",
     "@vue/test-utils": "^2.6.0",
+    "eslint": "^9.39.5",
+    "eslint-plugin-vue": "^10.13.0",
     "jsdom": "^31.0.1",
+    "prettier": "^3.10.2",
     "vite": "^8.3.6",
     "vitest": "^5.1.2",
     "vue": "^3.5.47"
