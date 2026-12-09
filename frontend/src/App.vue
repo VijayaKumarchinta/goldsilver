@@ -6,35 +6,30 @@ import CalcSection from './components/CalcSection.vue'
 import PriceChart from './components/PriceChart.vue'
 import QuoteCard from './components/QuoteCard.vue'
 import TelegramCta from './components/TelegramCta.vue'
-import { useApi } from './composables/useApi'
+import { toNumber } from './api/client.js'
+import { useChart } from './composables/useChart'
+import { useDashboard } from './composables/useDashboard'
 import { formatDateTime, formatTime, money } from './utils/format.js'
 
 const {
   config,
   today,
   prices,
-  chart,
   purity,
   marketOpen,
   loading,
   error,
+  retryLoad,
+} = useDashboard()
+
+const {
+  chart,
   chartError,
   chartRange,
-  refreshChart,
-  retryChart,
-  retryLoad,
-} = useApi()
-
-function parseDate(value) {
-  if (!value) return null
-  const date = new Date(String(value).replace(' ', 'T'))
-  return Number.isNaN(date.getTime()) ? null : date
-}
-
-function toNumber(value) {
-  const number = Number(value)
-  return Number.isFinite(number) ? number : null
-}
+  loading: chartLoading,
+  refresh: refreshChart,
+  retry: retryChart,
+} = useChart()
 
 const gold = computed(() => prices.value?.metals?.XAU ?? null)
 const silver = computed(() => prices.value?.metals?.XAG ?? null)
@@ -85,7 +80,7 @@ const chartSummary = computed(() => {
   if (chartError.value) {
     return `Saved prices could not be loaded. ${chartError.value}`
   }
-  if (loading.value && !chart.value) return 'Loading saved prices.'
+  if (chartLoading.value && !chart.value) return 'Loading saved prices.'
   if (!chartRows.value.length) {
     return chart.value?.note || `No saved readings for the ${chartRange.value} range yet.`
   }
@@ -186,12 +181,11 @@ function onRangeChange(range) {
               :labels="chart.labels"
               :gold-data="chart.gold"
               :silver-data="chart.silver"
-              :live="chart.live"
             />
           </div>
           <div v-else class="chart-empty">
-            <strong>{{ loading ? 'Loading saved prices' : 'No saved readings in this range' }}</strong>
-            <span>{{ loading ? 'Fetching the selected range…' : (chart?.note || 'Readings appear once the backend records them.') }}</span>
+            <strong>{{ chartLoading ? 'Loading saved prices' : 'No saved readings in this range' }}</strong>
+            <span>{{ chartLoading ? 'Fetching the selected range…' : (chart?.note || 'Readings appear once the backend records them.') }}</span>
           </div>
         </div>
 
