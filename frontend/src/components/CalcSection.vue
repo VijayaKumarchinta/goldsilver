@@ -1,6 +1,10 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
+import PanelHead from './PanelHead.vue'
+import SegmentedControl from './SegmentedControl.vue'
+import QuantityField from './QuantityField.vue'
+import { useDisplayPrefs } from '../composables/useDisplayPrefs.js'
 import { money } from '../utils/format.js'
 import { TROY_OUNCE_GRAMS } from '../utils/spotEstimate.js'
 import {
@@ -11,8 +15,6 @@ import {
   spotTaxAmount10g,
 } from '../utils/spotEstimate.js'
 
-// Pure presentation: everything it needs is passed in, so the arithmetic can be
-// unit-tested without mounting this component.
 const props = defineProps({
   gold: { type: Object, default: null },
   fx: { type: Number, default: null },
@@ -20,28 +22,19 @@ const props = defineProps({
   config: { type: Object, default: null },
 })
 
-// Controls for the worked example. Separate from the live quote so the section
-// stays a clean reference, but the visible price is computed the same way the
-// cards do.
-const unit = ref('g10')
-const weight = ref(10)
+const { unit: sharedUnit, weight: sharedWeight, setUnit: setSharedUnit, setWeight: setSharedWeight } = useDisplayPrefs()
 
-// 0 rather than a thrown render error when a rate is missing: a partial
-// payload should leave this example blank, not break the page around it.
+// Derived FX rate for display; a missing rate leaves the example unrendered.
 const rateFx = computed(() => (props.fx == null ? 0 : props.fx))
-
-// The worked example needs a real FX rate and a positive weight. Rendering it
-// with 0 or with a null weight produced "₹0.00" and "0.0000" before.
 const hasFx = computed(() => Number.isFinite(Number(props.fx)) && Number(props.fx) > 0)
-const hasWeight = computed(() => Number.isFinite(Number(weight.value)) && Number(weight.value) > 0)
 
-// Short wrappers so the template reads like the description: quote, base,
-// taxed per gram, taxed per 10 g, tax amount on 10 g.
-const quoteFx = (quote) => spotQuoteFx(quote, props.fx) ?? 0
-const basePerGram = (quote) => spotBasePerGram(quote, props.fx) ?? 0
-const taxedPerGram = (quote) => spotTaxedPerGram(quote, props.fx, props.goldTaxPercent) ?? 0
-const taxed10g = (quote) => spotTaxed10g(quote, props.fx, props.goldTaxPercent) ?? 0
-const taxAmount10g = (quote) => spotTaxAmount10g(quote, props.fx, props.goldTaxPercent) ?? 0
+// Short wrappers so the template reads like the description: converted quote,
+// base per gram, taxed per gram, taxed per 10 g, tax amount on 10 g.
+const quoteFxValue = computed(() => spotQuoteFx(props.gold, props.fx) ?? 0)
+const basePerGramValue = computed(() => spotBasePerGram(props.gold, props.fx) ?? 0)
+const taxedPerGramValue = computed(() => spotTaxedPerGram(props.gold, props.fx, props.goldTaxPercent) ?? 0)
+const taxed10gValue = computed(() => spotTaxed10g(props.gold, props.fx, props.goldTaxPercent) ?? 0)
+const taxAmount10gValue = computed(() => spotTaxAmount10g(props.gold, props.fx, props.goldTaxPercent) ?? 0)
 
 // USD amounts use the same two-decimal formatter the page uses for the quote
 // cards. Leave any non-finite value as '-' so a missing quote never prints
@@ -55,202 +48,300 @@ const usd = (value) => {
   }).format(number)
 }
 
-// Rows for the karat table. Each row is the 24K base scaled by the karat
-// fraction: 22K = 22/24, 18K = 18/24. The landed 10 g figure scales the
-// same way, so every column stays internally consistent.
-const karatRows = computed(() => {
-  if (!props.gold) return []
-  const base24K = basePerGram(props.gold)
-  const landed24K10g = taxed10g(props.gold)
+// The 24K base per gram is the converted spot divided by the troy ounce.
+const base24K = computed(() => basePerGramValue.value)
+
+// Karat table rows. Each row scales the 24K base and the 24K landed 10 g by
+// the karat fraction: 22K = 22/24, 18K = 18/24. The landed 10 g figure scales
+// the same way, so every column stays internally consistent.
+const karatTableRows = computed(() => {
+  if (!props.gold || !hasFx.value) return []
+  const base = base24K.value
+  const landed10g24K = taxed10gValue.value
   return [
-    { label: 'Gold 24K', perGram: base24K, landed10g: landed24K10g },
-    { label: 'Gold 22K', perGram: base24K * 22 / 24, landed10g: landed24K10g * 22 / 24 },
-    { label: 'Gold 18K', perGram: base24K * 18 / 24, landed10g: landed24K10g * 18 / 24 },
+    { karat: '24K', purity: '100%', perGram: base, landed10g: landed10g24K },
+    { karat: '22K', purity: '91.7%', perGram: base * 22 / 24, landed10g: landed10g24K * 22 / 24 },
+    { karat: '18K', purity: '75%', perGram: base * 18 / 24, landed10g: landed10g24K * 18 / 24 },
   ]
 })
 
-// For a given landed 10 g price, the landed price for the entered weight.
-// per10g is the landed price for 10 grams; scale it to the entered weight.
-const exampleWeightPerUnit = (per10g) => {
-  if (per10g == null) return null
-  const w = Number(weight.value)
+// Scale a landed 10 g price to the entered weight.
+const weightLanded = (landed10g) => {
+  if (landed10g == null) return null
+  const w = Number(sharedWeight.value)
   if (!Number.isFinite(w) || w <= 0) return null
-  const gramsPerUnit = unit.value === 'g10' ? 10 : 1
-  const perGram = per10g / gramsPerUnit
+  const gramsPerUnit = sharedUnit.value === 'g10' ? 10 : 1
+  const perGram = landed10g / gramsPerUnit
   return perGram * w
 }
 
-// Convert a per-gram figure to the displayed unit. 'g' leaves it as-is,
-// 'g10' multiplies by 10.
-const perUnit = (value, unit) => {
+// Convert a per-gram figure to the displayed unit.
+const perUnit = (value) => {
   if (value == null) return null
   const number = Number(value)
   if (!Number.isFinite(number)) return null
-  return unit === 'g10' ? number * 10 : number
+  return sharedUnit.value === 'g10' ? number * 10 : number
 }
+
+const unitOptions = computed(() => [
+  { value: 'g', label: 'per g' },
+  { value: 'g10', label: 'per 10 g' },
+])
+
+// Sync the shared prefs back to the calc section when they change externally.
+watch(sharedUnit, () => {})
+watch(sharedWeight, () => {})
 </script>
 
 <template>
-  <section class="calc-section" aria-labelledby="calc-title">
-    <h2 id="calc-title">How These Prices Are Worked Out</h2>
+  <details class="calc-details">
+    <summary>How this is calculated</summary>
 
-    <p>
-      International spot is quoted in US dollars per troy ounce. Bullion Desk
-      converts it to rupees with the current USD/INR rate, then adds import duty
-      and GST. Duty is charged on the converted price, and GST is charged on the
-      duty-paid price, so they build on each other rather than adding up
-      separately.
-    </p>
+    <section class="calc-section" aria-labelledby="calc-title">
+      <PanelHead
+        eyebrow="CALCULATION"
+        title="How these prices are worked out"
+        caption="International spot converted to INR, with import duty and GST added."
+      />
 
-    <p class="calc-constant">1 troy ounce = 31.1034768 grams</p>
+      <p class="calc-intro">
+        International spot is quoted in US dollars per troy ounce. Bullion Desk
+        converts it to rupees with the current USD/INR rate, then adds import duty
+        and GST. Duty is charged on the converted price, and GST is charged on the
+        duty-paid price, so they build on each other rather than adding up
+        separately.
+      </p>
 
-    <p class="calc-example">
-      <template v-if="gold && hasFx">
-        Gold is quoted in the open market in US dollars per troy ounce and then
-        converted to rupees. Silver is quoted the same way, as 999 fine silver.
-        Bullion Desk shows the Indian read in rupees per gram and rupees per 10
-        grams, and adds import duty and GST on top.
+      <p class="calc-constant">1 troy ounce = 31.1034768 grams</p>
 
-        For gold at <strong>{{ usd(gold.usd_oz) }}/oz</strong> with a USD/INR
-        rate of <strong>{{ rateFx.toFixed(4) }}</strong>:
-        {{ usd(gold.usd_oz) }} × {{ rateFx.toFixed(4) }} =
-        <strong>{{ money(quoteFx(gold)) }}</strong> per troy ounce,
-        or <strong>{{ money(basePerGram(gold)) }}</strong> per gram before tax.
-        After {{ goldTaxPercent ?? 0 }}% effective duty and GST that becomes
-        <strong>{{ money(taxedPerGram(gold)) }}</strong> per gram and
-        <strong>{{ money(taxed10g(gold)) }}</strong> per 10 g —
-        {{ money(taxAmount10g(gold)) }} of that is duty and GST.
-
-        Lower purities for gold are a fraction of the 24K price: 22K is 22/24
-        and 18K is 18/24 of 24K. Silver is shown as 999, which is the standard
-        99.9% fine purity. Whenever you change the unit, the weight, or the karat
-        here, the worked price changes with it.
-      </template>
-      <span v-else-if="gold">USD/INR rate unavailable for this reading, so the worked example cannot be shown.</span>
-    </p>
-
-    <p class="calc-note">
-      Current rates: import duty {{ config?.tax?.gold_duty_percent ?? '-' }}% on
-      gold and {{ config?.tax?.silver_duty_percent ?? '-' }}% on silver, with
-      {{ config?.tax?.gst_percent ?? '-' }}% GST charged on the duty-paid value.
-      Making charges, dealer premiums and local premiums are not included. The
-      rates above are the ones in force for this reading and can change.
-    </p>
-
-    <fieldset class="calc-controls">
-      <legend>Worked example</legend>
-      <div class="calc-controls-row">
-        <span class="calc-radio">
-          <input
-            type="radio"
-            v-model="unit"
-            value="g"
-            id="unit-g"
-          />
-          <label for="unit-g">per gram</label>
-        </span>
-        <span class="calc-radio">
-          <input
-            type="radio"
-            v-model="unit"
-            value="g10"
-            id="unit-g10"
-          />
-          <label for="unit-g10">per 10 g</label>
-        </span>
+      <!-- Step-by-step worked example -->
+      <div v-if="gold && hasFx" class="calc-steps">
+        <p class="calc-step">
+          <strong>Step 1 — Convert USD/oz at USD/INR</strong>
+          {{ usd(gold.usd_oz) }} × {{ rateFx.toFixed(4) }} =
+          <strong>{{ money(quoteFxValue.value) }}</strong> per troy ounce.
+        </p>
+        <p class="calc-step">
+          <strong>Step 2 — Divide by the troy ounce</strong>
+          ÷ {{ TROY_OUNCE_GRAMS.toFixed(5) }} ≈
+          <strong>{{ money(basePerGramValue.value) }}</strong> / g before tax.
+        </p>
+        <p class="calc-step">
+          <strong>Step 3 — Add duty, then GST</strong>
+          duty 15% then 3% GST = 18.45% effective →
+          <strong>{{ money(taxedPerGramValue.value) }}</strong> / g,
+          <strong>{{ money(taxed10gValue.value) }}</strong> / 10 g.
+          {{ money(taxAmount10gValue.value) }} of that is duty and GST.
+        </p>
       </div>
-      <div class="calc-controls-row">
-        <label for="weight">Weight</label>
-        <input
-          id="weight"
-          type="number"
-          v-model.number="weight"
-          min="0.1"
-          step="0.1"
-          :aria-invalid="hasWeight ? undefined : 'true'"
-          aria-describedby="weight-hint"
-        />
-        <span class="calc-controls-hint" id="weight-hint">grams</span>
+
+      <!-- Karat table: per-gram spot and landed 10 g for each purity -->
+      <div v-if="karatTableRows.length" class="calc-karat-table">
+        <h3 class="calc-table-title">Karat table</h3>
+        <table class="calc-table" aria-label="Gold karat prices">
+          <thead>
+            <tr>
+              <th scope="col">Karat</th>
+              <th scope="col">Purity</th>
+              <th scope="col">Spot ₹/g</th>
+              <th scope="col">Duty + GST</th>
+              <th scope="col">Estimated landed 10 g</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in karatTableRows" :key="row.karat">
+              <td>{{ row.karat }}</td>
+              <td>{{ row.purity }}</td>
+              <td>{{ money(perUnit(row.perGram)) }}</td>
+              <td>{{ money(row.landed10g - row.perGram * 10) }}</td>
+              <td><strong>{{ money(row.landed10g) }}</strong></td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-    </fieldset>
 
-    <p v-if="unit === 'g' && gold && hasFx" class="calc-example">
-      <template v-for="row in karatRows" :key="row.label">
-        <strong>{{ row.label }}</strong>: {{ money(perUnit(row.perGram, unit)) }} per gram before tax,
-        <strong>{{ money(exampleWeightPerUnit(row.landed10g)) }}</strong> landed for the entered weight.
-      </template>
-    </p>
+      <!-- Current rates from config -->
+      <p class="calc-rates">
+        Current rates: import duty {{ config?.tax?.gold_duty_percent ?? '-' }}% on
+        gold and {{ config?.tax?.silver_duty_percent ?? '-' }}% on silver, with
+        {{ config?.tax?.gst_percent ?? '-' }}% GST charged on the duty-paid value.
+        Making charges, dealer premiums and local premiums are not included. The
+        rates above are the ones in force for this reading and can change.
+      </p>
 
-    <p v-if="unit === 'g10' && gold && hasFx" class="calc-example">
-      <template v-for="row in karatRows" :key="row.label">
-        <strong>{{ row.label }}</strong>: {{ money(perUnit(row.perGram, unit)) }} per 10 grams before tax,
-        <strong>{{ money(exampleWeightPerUnit(row.landed10g)) }}</strong> landed for the entered weight.
-      </template>
-    </p>
-  </section>
+      <!-- Controls: unit and weight from shared prefs -->
+      <fieldset class="calc-controls">
+        <legend>Your calculation</legend>
+        <div class="calc-controls-row">
+          <SegmentedControl
+            :model-value="sharedUnit"
+            :options="unitOptions"
+            label="Unit"
+            name="calc-unit"
+            @update:model-value="setSharedUnit"
+          />
+        </div>
+        <div class="calc-controls-row">
+          <QuantityField
+            :model-value="sharedWeight"
+            :presets="[1, 10, 100]"
+            label="Weight"
+            suffix="g"
+            @update:model-value="setSharedWeight"
+          />
+        </div>
+      </fieldset>
+
+      <!-- Worked result for the selected unit and weight -->
+      <div v-if="karatTableRows.length && hasFx" class="calc-result">
+        <h3 class="calc-result-title">Your result</h3>
+        <p v-for="row in karatTableRows" :key="row.karat" class="calc-result-row">
+          <strong>{{ row.karat }}</strong>:
+          {{ money(perUnit(row.perGram)) }} per {{ sharedUnit === 'g10' ? '10 g' : 'g' }} before tax,
+          <strong>{{ money(weightLanded(row.landed10g)) }}</strong> landed for {{ sharedWeight }} g.
+        </p>
+      </div>
+    </section>
+  </details>
 </template>
 
 <style scoped>
-.calc-section {
-  max-width: 96ch;
-  padding: 16px 18px;
+.calc-details {
+  padding: 0;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 14px;
   background: var(--panel);
+  box-shadow: 0 1px 2px rgba(36, 35, 31, .04), 0 6px 20px rgba(36, 35, 31, .05);
+}
+
+.calc-details summary {
+  min-height: 44px;
+  padding: 12px 18px;
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.calc-section {
+  padding: 18px 20px 20px;
   color: var(--ink-2);
   font-size: 12px;
   line-height: 1.7;
 }
 
-.calc-section h2 { margin: 0 0 8px; color: var(--ink); font-size: 14px; font-weight: 750; }
-.calc-section p { margin: 0 0 8px; }
-.calc-constant { color: var(--gold); font-weight: 700; }
-.calc-example { margin: 0 0 8px; }
+.calc-intro { margin: 0 0 10px; color: var(--ink-2); }
+.calc-constant { color: var(--gold); font-weight: 700; margin: 0 0 12px; }
+
+.calc-steps {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.calc-step { margin: 0 0 8px; }
+.calc-step:last-child { margin: 0; }
+
+.calc-karat-table {
+  margin: 0 0 12px;
+  padding: 0;
+}
+
+.calc-table-title {
+  margin: 0 0 6px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.calc-table {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  border-collapse: collapse;
+}
+
+.calc-table th,
+.calc-table td {
+  padding: 7px 10px;
+  text-align: right;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.calc-table th {
+  color: var(--ink-2);
+  font-weight: 700;
+  text-align: right;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.calc-table th:first-child,
+.calc-table td:first-child {
+  text-align: left;
+}
+
+.calc-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.calc-table strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.calc-rates { margin: 0 0 12px; }
 
 .calc-controls {
-  margin: 0 0 8px;
+  margin: 0 0 12px;
   padding: 0;
   border: 0;
-  font-size: 12px;
 }
 
 .calc-controls legend {
   padding: 0;
   font-weight: 700;
   color: var(--ink);
-}
-
-.calc-radio {
-  display: inline-block;
-  margin-right: 16px;
-  cursor: pointer;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
 }
 
 .calc-controls-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   margin: 0 0 8px;
-  font-size: 12px;
 }
 
-.calc-controls-row label {
-  color: var(--ink);
-  font-weight: 650;
-}
+.calc-controls-row:last-child { margin: 0; }
 
-.calc-controls-row input[type="number"] {
-  width: 64px;
-  min-height: 44px;
-  padding: 8px 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
+.calc-result {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
   background: var(--bg);
-  color: var(--ink);
-  font: inherit;
+  margin: 0;
 }
 
-.calc-controls-hint {
-  color: var(--ink-2);
+.calc-result-title {
+  margin: 0 0 6px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
 }
+
+.calc-result-row {
+  margin: 0 0 4px;
+}
+
+.calc-result-row:last-child { margin: 0; }
 </style>

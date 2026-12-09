@@ -66,15 +66,23 @@ function chartValue(value) {
   return Number.isFinite(number) ? number : null
 }
 
+const CHART_ROW_CAP = 500
+
 const chartRows = computed(() => {
   if (!Array.isArray(chart.value?.labels)) return []
-  return chart.value.labels.map((label, index) => ({
+  const rows = chart.value.labels.map((label, index) => ({
     key: `${label}-${index}`,
     label: formatDateTime(label) + ' IST',
     gold: chartValue(chart.value.gold?.[index]),
     silver: chartValue(chart.value.silver?.[index]),
   })).filter((row) => row.gold !== null || row.silver !== null)
+  if (rows.length > CHART_ROW_CAP) {
+    return rows.slice(-CHART_ROW_CAP)
+  }
+  return rows
 })
+
+const chartRowsCapped = computed(() => chartRows.value.length >= CHART_ROW_CAP && chart.value?.labels?.length > CHART_ROW_CAP)
 
 const chartSummary = computed(() => {
   if (chartError.value) {
@@ -209,6 +217,9 @@ function onRangeChange(range) {
                 </tr>
               </tbody>
             </table>
+            <p v-if="chartRowsCapped" class="chart-data-cap-note" aria-live="polite">
+              Showing the latest 500 of {{ chart.value.labels.length }} readings.
+            </p>
           </div>
         </details>
       </section>
@@ -420,6 +431,12 @@ function onRangeChange(range) {
 }
 .chart-data-scroll { max-height: 280px; overflow: auto; }
 .chart-data table { width: 100%; }
+.chart-data-cap-note {
+  margin: 6px 0 0;
+  color: var(--mute);
+  font-size: 10px;
+  font-style: italic;
+}
 
 .calc-details {
   padding: 14px 18px;

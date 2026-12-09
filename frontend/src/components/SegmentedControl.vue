@@ -1,0 +1,97 @@
+<script setup>
+import { computed } from 'vue'
+
+const props = defineProps({
+  modelValue: { type: [String, Number], required: true },
+  options: {
+    type: Array,
+    required: true,
+    validator: (arr) => arr.every((o) => o && typeof o.value !== 'undefined' && typeof o.label !== 'undefined'),
+  },
+  label: { type: String, default: '' },
+  name: { type: String, default: '' },
+})
+
+const emit = defineEmits(['update:modelValue'])
+
+const selected = computed(() => props.modelValue)
+
+function select(option) {
+  if (option.value !== selected.value) {
+    emit('update:modelValue', option.value)
+  }
+}
+
+function keydown(e, option) {
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault()
+    const i = props.options.findIndex((o) => o.value === selected.value)
+    const step = e.key === 'ArrowRight' ? 1 : -1
+    const next = (i + step + props.options.length) % props.options.length
+    select(props.options[next])
+    return
+  }
+  if (e.key === ' ' || e.key === 'Enter') {
+    e.preventDefault()
+    select(option)
+  }
+}
+
+const groupLabel = computed(() => props.label || props.name)
+</script>
+
+<template>
+  <div
+    class="segmented"
+    role="group"
+    :aria-label="groupLabel"
+    :aria-labelledby="groupLabel ? undefined : undefined"
+  >
+    <button
+      v-for="option in options"
+      :key="option.value"
+      type="button"
+      class="segmented-option"
+      :class="{ 'segmented-option-selected': option.value === selected }"
+      :aria-pressed="option.value === selected"
+      :aria-label="option.label"
+      @click="select(option)"
+      @keydown="(e) => keydown(e, option)"
+    >
+      {{ option.label }}
+    </button>
+  </div>
+</template>
+
+<style scoped>
+.segmented {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.segmented-option {
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--mute);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+.segmented-option-selected {
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+</style>

@@ -1,15 +1,12 @@
 <script setup>
 import { computed, ref } from 'vue'
 
-import {
-  KARAT_FACTORS,
-  SILVER_KARAT,
-  cardBreakdown,
-  karatBasePerGram,
-  karatFactor,
-} from '../utils/quoteConvert.js'
+import SegmentedControl from './SegmentedControl.vue'
+import QuantityField from './QuantityField.vue'
+import { useDisplayPrefs } from '../composables/useDisplayPrefs.js'
+import { useQuoteCard } from '../composables/useQuoteCard.js'
+import { formatISTTime } from '../utils/time.js'
 import { money, pct } from '../utils/format.js'
-import { validateWeight } from '../utils/weight.js'
 
 const props = defineProps({
   metal: { type: String, required: true }, // 'gold' | 'silver'
@@ -18,231 +15,177 @@ const props = defineProps({
   fx: { type: Number, default: null },
   // Gold only: the backend's 24K/22K/18K rows from /api/prices/purity.
   purity: { type: Array, default: () => [] },
+  capturedAt: { type: String, default: null },
 })
 
-const isGold = computed(() => props.metal === 'gold')
-const title = computed(() => (isGold.value ? 'Gold' : 'Silver'))
-const emoji = computed(() => (isGold.value ? '🥇' : '🥈'))
-const KARATS = Object.keys(KARAT_FACTORS)
+const emit = defineEmits(['update:unit', 'update:weight'])
 
-const karat = ref('24K')
-const unit = ref('g10')
-const weight = ref(10)
+const { unit: sharedUnit, weight: sharedWeight, setUnit: setSharedUnit, setWeight: setSharedWeight } = useDisplayPrefs()
+
+// Card-local karat state (gold only). Silver does not own a karat switch.
+const karat = ref(props.metal === 'gold' ? '24K' : '999')
+
+const model = useQuoteCard({
+  metal: props.metal,
+  quote: props.quote,
+  fx: props.fx,
+  day: props.day,
+  purity: props.purity,
+  karat: karat.value,
+  unit: sharedUnit.value,
+  weight: sharedWeight.value,
+})
+
 const announcement = ref('')
 
-const karatLabel = computed(() => (isGold.value ? karat.value : SILVER_KARAT))
-
-const purityRow = computed(() =>
-  props.purity.find((row) => row.label === `Gold ${karat.value}`) || null,
-)
-
-// The 24K price is the converted spot price, the same one Telegram sends.
-const spotPer10g = computed(() => {
-  const value = Number(props.quote?.inr_10g)
-  return Number.isFinite(value) ? value : null
-})
-
-const per10g = computed(() => {
-  if (!isGold.value || karat.value === '24K') return spotPer10g.value
-  // Prefer the backend's preprocessed per-lot when present, then fall back to
-  // the simple purity factor so the card still makes sense with a partial
-  // purity payload.
-  const lot = Number(purityRow.value?.per_lot)
-  if (Number.isFinite(lot)) return lot
-  const factor = karatFactor(karat.value)
-  return spotPer10g.value === null ? null : spotPer10g.value * factor
-})
-
-const perGram = computed(() => {
-  if (isGold.value && karat.value !== '24K' && purityRow.value) {
-    const gram = Number(purityRow.value.per_gram)
-    if (Number.isFinite(gram)) return gram
-  }
-  return per10g.value === null ? null : per10g.value / 10
-})
-
-const change = computed(() => {
-  const open = Number(props.quote?.open)
-  if (!Number.isFinite(open) || open <= 0 || spotPer10g.value === null) return null
-  return ((spotPer10g.value - open) / open) * 100
-})
-
-const changeClass = computed(() => {
-  if (change.value === null || change.value === 0) return 'neutral'
-  return change.value > 0 ? 'up' : 'down'
-})
-
-const stale = computed(() => props.quote?.feed_status !== 'LIVE')
-
-// The backend range is per gram; convert it to the unit the card is showing
-// so the range and the headline are always in the same unit.
-const rangeText = computed(() => {
-  const low = Number(props.day?.low_inr_per_gram)
-  const high = Number(props.day?.high_inr_per_gram)
-  if (!Number.isFinite(low) || !Number.isFinite(high)) return ''
-  const scale = unit.value === 'g10' ? 10 : 1
-  const suffix = unit.value === 'g10' ? 'per 10 g' : 'per g'
-  return `Today so far ${money(low * scale)} – ${money(high * scale)} ${suffix}`
-})
-
-// Announce only user-initiated changes; the live feed must not read every
-// price tick aloud. Weight changes are announced on commit, not each keystroke.
 function announcePrice() {
-  if (footerValue.value === null) return
-  const per = unit.value === 'g10' ? 'per 10 grams' : 'per gram'
-  announcement.value = `${title.value} ${karatLabel.value}, ${money(footerValue.value)} ${per}`
+  if (model.headlineValue.value === null) return
+  const per = sharedUnit.value === 'g10' ? 'per 10 grams' : 'per gram'
+  announcement.value = `${model.title.value} ${model.karatLabel.value}, ${money(model.headlineValue.value)} ${per}`
 }
 
 function announceWeight() {
-  if (!karatBreakdown.value) return
-  announcement.value = `${title.value} ${karatLabel.value}, ${weight.value} grams landed, ${money(karatBreakdown.value.landW)}`
+  if (!model.breakdown.value) return
+  announcement.value = `${model.title.value} ${model.karatLabel.value}, ${sharedWeight.value} grams landed, ${money(model.breakdown.value.landW)}`
 }
 
-function selectKarat(value) {
+function onKaratChange(value) {
   karat.value = value
   announcePrice()
 }
 
-function setUnit(value) {
-  unit.value = value
+function onUnitChange(value) {
+  setSharedUnit(value)
+  emit('update:unit', value)
   announcePrice()
 }
 
-// The input keeps its own draft so an invalid entry is visible and explained
-// instead of silently leaving the old weight in place.
-const weightInput = ref('10')
-const weightError = ref('')
-
-function onWeightInput(event) {
-  weightInput.value = event.target.value
-  weightError.value = validateWeight(weightInput.value).error
-}
-
-// On blur an invalid entry snaps back to the weight the figures were computed
-// from, so the field can never disagree with the price on screen.
-function commitWeight() {
-  const { value } = validateWeight(weightInput.value)
-  if (value === null) {
-    weightInput.value = String(weight.value)
-    weightError.value = ''
-    return
-  }
-  weight.value = value
-  weightInput.value = String(value)
-  weightError.value = ''
+function onWeightCommit(value) {
+  setSharedWeight(value)
+  emit('update:weight', value)
   announceWeight()
 }
 
-const footerWeightGrams = computed(() => weight.value)
+const capturedTime = computed(() => formatISTTime(props.capturedAt))
 
-const karatBreakdown = computed(() => {
-  if (!props.quote || props.fx == null) return null
-  return cardBreakdown(props.quote, props.fx, null, karatLabel.value, footerWeightGrams.value)
-})
+const unitOptions = computed(() => [
+  { value: 'g', label: 'per g' },
+  { value: 'g10', label: 'per 10 g' },
+])
 
-const footerPerUnit = computed(() => {
-  if (per10g.value === null) return null
-  return unit.value === 'g10' ? per10g.value : per10g.value / 10
-})
+const purityOptions = computed(() =>
+  model.karatOptions.value.map((k) => ({ value: k, label: k }))
+)
 
-const footerValue = computed(() => {
-  if (footerPerUnit.value === null) return null
-  if (unit.value === 'g' && karat.value !== '24K') {
-    return karatBasePerGram(props.quote, props.fx, karat.value) ?? null
-  }
-  return footerPerUnit.value
-})
+const hasBasis = computed(() =>
+  model.spotPer10g.value != null && props.fx != null
+)
 </script>
 
 <template>
   <article class="quote-card" :class="metal">
+    <!-- Header row: metal name in Georgia, purity chip, capture time, stale pill -->
     <header class="quote-head">
       <div>
-        <p class="quote-eyebrow"><span aria-hidden="true">{{ emoji }}</span> SPOT · {{ karatLabel }} · {{ unit === 'g10' ? '10 g' : '1 g' }}</p>
-        <h2>{{ title }}</h2>
+        <p class="quote-metal-name">{{ model.title.value }}</p>
+        <span class="quote-purity-chip">{{ model.karatLabel.value }}</span>
+        <span v-if="capturedTime" class="quote-capture-time">{{ capturedTime }} IST</span>
       </div>
-      <span v-if="stale" class="quote-stale">Delayed</span>
+      <span v-if="model.stale.value" class="quote-stale">Delayed</span>
     </header>
 
+    <!-- Live region for user-initiated announcements -->
     <p class="sr-only" aria-live="polite">{{ announcement }}</p>
 
+    <!-- Price row: headline value + unit suffix + change inline -->
     <p class="quote-value">
-      <span v-if="footerValue !== null">{{ money(footerValue) }}</span>
-      <template v-else><span aria-hidden="true">–</span><span class="sr-only">{{ title }} price unavailable</span></template>
-      <small>{{ unit === 'g10' ? 'per 10 g' : 'per g' }}</small>
-    </p>
-
-    <p class="quote-unit-row" role="group" :aria-label="`${title} price unit`">
-      <span class="quote-unit-label">Unit</span>
-      <button type="button" class="quote-unit-btn" :class="{ 'quote-unit-btn-active': unit === 'g' }" :aria-pressed="unit === 'g'" @click="setUnit('g')">per gram</button>
-      <button type="button" class="quote-unit-btn" :class="{ 'quote-unit-btn-active': unit === 'g10' }" :aria-pressed="unit === 'g10'" @click="setUnit('g10')">per 10 grams</button>
-    </p>
-
-    <p class="quote-weight-row">
-      <label class="quote-weight-label" :for="`${metal}-weight`">Weight</label>
-      <input
-        :id="`${metal}-weight`"
-        type="number"
-        class="quote-weight-input"
-        min="0.1"
-        step="0.1"
-        :value="weightInput"
-        :aria-describedby="weightError ? `${metal}-weight-unit ${metal}-weight-error` : `${metal}-weight-unit`"
-        :aria-invalid="weightError ? 'true' : undefined"
-        @input="onWeightInput"
-        @change="commitWeight"
-      />
-      <span class="quote-weight-hint" :id="`${metal}-weight-unit`">grams</span>
-      <span v-if="weightError" class="quote-weight-error" :id="`${metal}-weight-error`" role="alert">{{ weightError }}</span>
-    </p>
-
-    <p class="quote-change" :class="changeClass">
-      <template v-if="change !== null">
-        <strong>{{ pct(change) }}</strong>
-        <span>today</span>
+      <span v-if="model.headlineValue.value !== null">{{ money(model.headlineValue.value) }}</span>
+      <template v-else>
+        <span aria-hidden="true">–</span>
+        <span class="sr-only">{{ model.title.value }} price unavailable</span>
       </template>
+      <small>{{ model.unitLabel.value }}</small>
     </p>
 
-    <dl class="quote-facts">
-      <div>
-        <dt>Per gram</dt>
-        <dd class="quote-fact-value">{{ perGram === null ? '–' : money(perGram) }}</dd>
-      </div>
-      <div v-if="rangeText">
-        <dt>Day range</dt>
-        <dd class="quote-fact-value">{{ rangeText }}</dd>
-      </div>
-    </dl>
+    <!-- Change chip inline with the price -->
+    <p v-if="model.change.value !== null" class="quote-change" :class="model.changeDirection.value">
+      <strong>{{ pct(model.change.value) }}</strong>
+      <span>today</span>
+    </p>
 
-    <dl v-if="karatBreakdown" class="quote-taxes">
+    <!-- Control row: purity (gold only), unit segmented control, quantity field -->
+    <div class="quote-controls">
+      <!-- Gold purity segmented control -->
+      <SegmentedControl
+        v-if="purityOptions.length"
+        :model-value="karat"
+        :options="purityOptions"
+        label="Gold purity"
+        name="gold-purity"
+        @update:model-value="onKaratChange"
+      />
+
+      <!-- Unit segmented control -->
+      <SegmentedControl
+        :model-value="sharedUnit"
+        :options="unitOptions"
+        label="Price unit"
+        name="price-unit"
+        @update:model-value="onUnitChange"
+      />
+
+      <!-- Quantity field -->
+      <QuantityField
+        :model-value="sharedWeight"
+        :presets="[1, 10, 100]"
+        label="Weight"
+        suffix="g"
+        @update:model-value="onWeightCommit"
+      />
+    </div>
+
+    <!-- Breakdown block: always visible, three lines -->
+    <dl v-if="model.breakdown.value && hasBasis" class="quote-taxes">
       <div>
-        <dt class="taxes-label">Includes</dt>
+        <dt class="taxes-label">Breakdown</dt>
         <dd class="taxes-values">
-          <span class="tax-line" data-baseline="true">
-            <span class="tax-key">Ex-GST spot</span>
-            <span class="tax-val">{{ money(karatBreakdown.baseW) }}</span>
+          <span class="tax-line">
+            <span class="tax-key">Spot (ex-GST)</span>
+            <span class="tax-val">{{ money(model.breakdown.value.baseW) }}</span>
           </span>
-          <span class="tax-line" data-baseline="false">
+          <span class="tax-line">
             <span class="tax-key">Duty + GST</span>
-            <span class="tax-val">{{ money(karatBreakdown.taxW) }}</span>
+            <span class="tax-val">{{ money(model.breakdown.value.taxW) }}</span>
           </span>
           <span class="tax-line tax-line-total">
-            <span class="tax-key">Landed incl. duty + GST</span>
-            <span class="tax-val">{{ money(karatBreakdown.landW) }}</span>
+            <span class="tax-key">Estimated landed</span>
+            <span class="tax-val">{{ money(model.breakdown.value.landW) }}</span>
           </span>
         </dd>
       </div>
     </dl>
 
-    <div v-if="isGold" class="quote-karat-switch" role="group" aria-label="Gold purity">
-      <button
-        v-for="option in KARATS"
-        :key="option"
-        type="button"
-        :aria-pressed="karat === option"
-        @click="selectKarat(option)"
-      >{{ option }}</button>
-    </div>
+    <!-- Basis unavailable notice -->
+    <p v-else-if="!hasBasis && model.spotPer10g.value != null" class="quote-basis-unavailable">
+      Basis unavailable for this reading
+    </p>
+
+    <!-- Facts row: per gram + today's range in the selected unit -->
+    <dl v-if="model.perGramFact.value != null || model.dayRange.value" class="quote-facts">
+      <div v-if="model.perGramFact.value != null">
+        <dt>Per gram</dt>
+        <dd class="quote-fact-value">{{ money(model.perGramFact.value) }}</dd>
+      </div>
+      <div v-if="model.dayRange.value">
+        <dt>Today's range</dt>
+        <dd class="quote-fact-value">{{ model.dayRange.value.text }}</dd>
+      </div>
+    </dl>
+
+    <!-- Footnote -->
+    <p class="quote-footnote">
+      Landed includes configured import duty and GST; dealer premium and making charges are excluded.
+    </p>
   </article>
 </template>
 
@@ -250,12 +193,13 @@ const footerValue = computed(() => {
 .quote-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 20px 22px 18px;
+  gap: 12px;
+  padding: 22px 24px;
   border: 1px solid var(--line);
   border-top: 3px solid var(--gold);
-  border-radius: 11px;
+  border-radius: 14px;
   background: var(--panel);
+  box-shadow: 0 1px 2px rgba(36, 35, 31, .04), 0 6px 20px rgba(36, 35, 31, .05);
 }
 
 .quote-card.silver { border-top-color: var(--silver); }
@@ -267,20 +211,37 @@ const footerValue = computed(() => {
   gap: 12px;
 }
 
-.quote-eyebrow {
-  margin: 0;
-  color: var(--mute);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: .1em;
-  text-transform: uppercase;
+.quote-head > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
-.quote-head h2 {
-  margin: 4px 0 0;
+.quote-metal-name {
+  margin: 0;
   color: var(--ink);
-  font-size: 15px;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 18px;
   font-weight: 700;
+}
+
+.quote-purity-chip {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--chip);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.quote-capture-time {
+  color: var(--mute);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .quote-stale {
@@ -289,7 +250,9 @@ const footerValue = computed(() => {
   background: var(--gold-soft);
   color: var(--gold);
   font-size: 11px;
-  font-weight: 750;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .quote-value {
@@ -297,12 +260,13 @@ const footerValue = computed(() => {
   align-items: baseline;
   flex-wrap: wrap;
   gap: 6px;
-  margin: 4px 0 0;
+  margin: 0;
   color: var(--ink);
-  font-size: clamp(32px, 4vw, 42px);
-  font-weight: 700;
-  letter-spacing: -.045em;
+  font-size: clamp(34px, 4vw, 46px);
+  font-weight: 650;
+  letter-spacing: -.03em;
   line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .quote-value small {
@@ -313,7 +277,7 @@ const footerValue = computed(() => {
 }
 
 .quote-change {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
   min-height: 20px;
@@ -324,30 +288,19 @@ const footerValue = computed(() => {
 
 .quote-change.up { color: var(--up); }
 .quote-change.down { color: var(--down); }
-.quote-change.neutral { color: var(--ink-2); }
 .quote-change strong { font-size: 13px; }
 
-.quote-facts {
-  display: grid;
-  gap: 6px;
-  margin: 4px 0 0;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-}
-
-.quote-facts div {
+.quote-controls {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 12px;
+  padding: 0;
 }
-
-.quote-facts dt { color: var(--mute); font-size: 11px; }
-.quote-facts dd { margin: 0; color: var(--ink-2); font-size: 12px; font-weight: 650; text-align: right; }
 
 .quote-taxes {
-  margin: 4px 0 0;
-  padding-top: 10px;
+  margin: 0;
+  padding-top: 12px;
   border-top: 1px solid var(--line);
   font-size: 11px;
 }
@@ -391,109 +344,44 @@ const footerValue = computed(() => {
   font-variant-numeric: tabular-nums;
 }
 
-.tax-line[data-baseline="false"] .tax-key { color: var(--gold); font-weight: 700; }
-.tax-line[data-baseline="false"] .tax-val { color: var(--gold); }
-
 .tax-line-total {
-  padding-top: 5px;
+  padding-top: 6px;
   border-top: 1px solid var(--line);
-  margin-top: 2px;
+  margin-top: 3px;
 }
 
 .tax-line-total .tax-key { color: var(--ink); }
 .tax-line-total .tax-val { color: var(--ink); font-size: 12px; }
 
-.quote-unit-row {
+.quote-facts {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.quote-facts div {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 6px;
-  font-size: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
 }
 
-.quote-unit-label {
-  color: var(--ink);
-  font-weight: 650;
-}
+.quote-facts dt { color: var(--mute); font-size: 11px; }
+.quote-facts dd { margin: 0; color: var(--ink-2); font-size: 12px; font-weight: 650; text-align: right; }
 
-.quote-unit-btn {
-  min-height: 44px;
-  padding: 8px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--ink);
-  font: inherit;
-  cursor: pointer;
-}
-
-.quote-unit-btn-active {
-  border-color: var(--gold);
+.quote-basis-unavailable {
+  margin: 0;
   color: var(--gold);
-  font-weight: 700;
-}
-
-.quote-weight-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 6px;
-  font-size: 12px;
-}
-
-.quote-weight-label {
-  color: var(--ink);
-  font-weight: 650;
-}
-
-.quote-weight-input {
-  width: 64px;
-  min-height: 44px;
-  padding: 8px 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--ink);
-  font: inherit;
-}
-
-.quote-weight-hint {
-  color: var(--ink-2);
-}
-
-.quote-weight-error {
-  color: var(--down);
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 600;
 }
 
-.quote-karat-switch {
-  display: inline-flex;
-  gap: 3px;
-  align-self: flex-start;
-  margin-top: auto;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg);
-}
-
-.quote-karat-switch button {
-  min-width: 48px;
-  min-height: 44px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
+.quote-footnote {
+  margin: 0;
   color: var(--mute);
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.quote-karat-switch button[aria-pressed="true"] {
-  background: var(--panel);
-  color: var(--ink);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, .1);
+  font-size: 10px;
+  line-height: 1.5;
 }
 </style>
