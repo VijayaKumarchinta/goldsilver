@@ -51,14 +51,14 @@ const usd = (value) => {
 const karatRows = computed(() => {
   if (!props.gold) return []
   const base24K = basePerGram(props.gold)
-  const base24K10g = taxed10g(props.gold)
+  const landed24K10g = taxed10g(props.gold)
   // Show the same measurement basis as the rest of the dashboard: INR per gram
-  // and INR per 10 grams, with the 24K line using the converted spot before tax
-  // and the landed line below it.
+  // (spot, before tax) and INR per 10 grams landed (after duty + GST).
+  // Lower purities are a fraction of 24K: 22K is 22/24, 18K is 18/24.
   return [
-    { label: 'Gold 24K', perGram: basePerGram(props.gold), landed10g: base24K10g },
-    { label: 'Gold 22K', perGram: base24K * 22 / 24, landed10g: base24K10g * 22 / 24 },
-    { label: 'Gold 18K', perGram: base24K * 18 / 24, landed10g: base24K10g * 18 / 24 },
+    { label: 'Gold 24K', perGram: base24K, landed10g: landed24K10g },
+    { label: 'Gold 22K', perGram: base24K * 22 / 24, landed10g: landed24K10g * 22 / 24 },
+    { label: 'Gold 18K', perGram: base24K * 18 / 24, landed10g: landed24K10g * 18 / 24 },
   ]
 })
 
@@ -66,17 +66,13 @@ const exampleWeightPerUnit = (per10g) => {
   if (per10g == null) return null
   const w = Number(weight.value)
   if (!Number.isFinite(w) || w <= 0) return null
-  const perUnitValue = unit.value === 'g10' ? per10g : per10g / 10
-  return perUnitValue * w
+  // per10g is the landed price for 10 grams. Scale it to the entered weight.
+  const gramsPerUnit = unit.value === 'g10' ? 10 : 1
+  const perGram = per10g / gramsPerUnit
+  return perGram * w
 }
 
-const silverRow = computed(() => {
-  // Silver is shown as 999 fine, in INR per gram and per 10 grams, landed.
-  // The quote shape passed to this section currently carries gold; silver is
-  // handled on the cards and in the Telegram messages. Keep this example about
-  // the measurement basis, not a second hardcoded metal.
-  return null
-})
+const silverRow = null // Silver is shown on the cards and in Telegram messages, not in this worked example.
 
 const perUnit = (value, unit) => {
   if (value == null) return null
@@ -144,15 +140,7 @@ const perUnit = (value, unit) => {
       </template>
     </p>
 
-    <p v-if="silverRow && unit === 'g'" class="calc-example">
-      <strong>Silver 999</strong>: {{ money(perUnit(silverRow.perGram, unit)) }} per gram before tax,
-      <strong>{{ money(exampleWeightPerUnit(silverRow.landed10g)) }}</strong> landed for the entered weight.
-    </p>
-
-    <p v-if="silverRow && unit === 'g10'" class="calc-example">
-      <strong>Silver 999</strong>: {{ money(perUnit(silverRow.perGram, unit)) }} per 10 grams before tax,
-      <strong>{{ money(exampleWeightPerUnit(silverRow.landed10g)) }}</strong> landed for the entered weight.
-    </p>
+    
   </section>
 </template>
 
