@@ -27,6 +27,9 @@ const KARATS = KARAT_FACTORS ? ['24K', '22K', '18K'] : []
 const karat = ref('24K')
 const unit = ref('g10')
 const weight = ref(10)
+const announcement = ref('')
+
+const karatLabel = computed(() => (isGold.value ? karat.value : SILVER_KARAT))
 
 const purityRow = computed(() =>
   props.purity.find((row) => row.label === `Gold ${karat.value}`) || null,
@@ -77,12 +80,27 @@ const rangeText = computed(() => {
   return `Today so far ${money(low)} – ${money(high)} per g`
 })
 
+// Announce only user-initiated changes; the live feed must not read every
+// price tick aloud. Weight changes are announced on commit, not each keystroke.
+function announcePrice() {
+  if (footerValue.value === null) return
+  const per = unit.value === 'g10' ? 'per 10 grams' : 'per gram'
+  announcement.value = `${title.value} ${karatLabel.value}, ${money(footerValue.value)} ${per}`
+}
+
+function announceWeight() {
+  if (!karatBreakdown.value) return
+  announcement.value = `${title.value} ${karatLabel.value}, ${weight.value} grams landed, ${money(karatBreakdown.value.landW)}`
+}
+
 function selectKarat(value) {
   karat.value = value
+  announcePrice()
 }
 
 function setUnit(value) {
   unit.value = value
+  announcePrice()
 }
 
 function setWeight(value) {
@@ -94,8 +112,7 @@ const footerWeightGrams = computed(() => weight.value)
 
 const karatBreakdown = computed(() => {
   if (!props.quote || props.fx == null) return null
-  const karatLabel = isGold.value ? karat.value : SILVER_KARAT
-  return cardBreakdown(props.quote, props.fx, null, karatLabel, footerWeightGrams.value)
+  return cardBreakdown(props.quote, props.fx, null, karatLabel.value, footerWeightGrams.value)
 })
 
 const footerPerUnit = computed(() => {
@@ -116,11 +133,13 @@ const footerValue = computed(() => {
   <article class="quote-card" :class="metal">
     <header class="quote-head">
       <div>
-        <p class="quote-eyebrow">{{ emoji }} SPOT · {{ karat }} · {{ unit === 'g10' ? '10 g' : '1 g' }}</p>
+        <p class="quote-eyebrow"><span aria-hidden="true">{{ emoji }}</span> SPOT · {{ karatLabel }} · {{ unit === 'g10' ? '10 g' : '1 g' }}</p>
         <h2>{{ title }}</h2>
       </div>
       <span v-if="stale" class="quote-stale">Delayed</span>
     </header>
+
+    <p class="sr-only" aria-live="polite">{{ announcement }}</p>
 
     <p class="quote-value">
       <span v-if="footerValue !== null">{{ money(footerValue) }}</span>
@@ -128,16 +147,26 @@ const footerValue = computed(() => {
       <small>{{ unit === 'g10' ? 'per 10 g' : 'per g' }}</small>
     </p>
 
-    <p class="quote-unit-row">
+    <p class="quote-unit-row" role="group" :aria-label="`${title} price unit`">
       <span class="quote-unit-label">Unit</span>
-      <button type="button" class="quote-unit-btn" :class="{ 'quote-unit-btn-active': unit === 'g' }" @click="setUnit('g')">per gram</button>
-      <button type="button" class="quote-unit-btn" :class="{ 'quote-unit-btn-active': unit === 'g10' }" @click="setUnit('g10')">per 10 grams</button>
+      <button type="button" class="quote-unit-btn" :class="{ 'quote-unit-btn-active': unit === 'g' }" :aria-pressed="unit === 'g'" @click="setUnit('g')">per gram</button>
+      <button type="button" class="quote-unit-btn" :class="{ 'quote-unit-btn-active': unit === 'g10' }" :aria-pressed="unit === 'g10'" @click="setUnit('g10')">per 10 grams</button>
     </p>
 
     <p class="quote-weight-row">
-      <span class="quote-weight-label">Weight</span>
-      <input type="number" class="quote-weight-input" min="0.1" step="0.1" :value="weight" @input="setWeight($event.target.value)" />
-      <span class="quote-weight-hint">grams</span>
+      <label class="quote-weight-label" :for="`${metal}-weight`">Weight</label>
+      <input
+        :id="`${metal}-weight`"
+        type="number"
+        class="quote-weight-input"
+        min="0.1"
+        step="0.1"
+        :value="weight"
+        :aria-describedby="`${metal}-weight-unit`"
+        @input="setWeight($event.target.value)"
+        @change="announceWeight"
+      />
+      <span class="quote-weight-hint" :id="`${metal}-weight-unit`">grams</span>
     </p>
 
     <p class="quote-change" :class="changeClass">
@@ -158,7 +187,7 @@ const footerValue = computed(() => {
       </div>
     </dl>
 
-    <section v-if="karatBreakdown" class="quote-taxes" aria-label="Duty and GST included">
+    <dl v-if="karatBreakdown" class="quote-taxes">
       <div>
         <dt class="taxes-label">Includes</dt>
         <dd class="taxes-values">
@@ -176,7 +205,7 @@ const footerValue = computed(() => {
           </span>
         </dd>
       </div>
-    </section>
+    </dl>
 
     <div v-if="isGold" class="quote-karat-switch" role="group" aria-label="Gold purity">
       <button
@@ -361,8 +390,9 @@ const footerValue = computed(() => {
 }
 
 .quote-unit-btn {
-  padding: 2px 6px;
-  border: 1px solid var(--line);
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
   border-radius: 6px;
   background: var(--bg);
   color: var(--ink);
@@ -391,8 +421,9 @@ const footerValue = computed(() => {
 
 .quote-weight-input {
   width: 64px;
-  padding: 2px 4px;
-  border: 1px solid var(--line);
+  min-height: 44px;
+  padding: 8px 6px;
+  border: 1px solid var(--line-strong);
   border-radius: 6px;
   background: var(--bg);
   color: var(--ink);

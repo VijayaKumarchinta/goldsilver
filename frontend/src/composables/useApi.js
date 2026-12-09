@@ -74,6 +74,7 @@ export function useApi() {
   const loading = ref(false)
   const error = ref(null)
   const marketOpen = ref(false)
+  const chartError = ref(null)
   const chartRange = ref('1D')
   const { latest, connected } = usePricePoller()
 
@@ -107,7 +108,11 @@ export function useApi() {
     try {
       return await getJson(`/prices/chart/${chartRange.value}`, 'Chart refresh', controller.signal)
     } catch (e) {
-      if (!isAbort(e)) error.value = e?.message ?? 'Chart refresh failed'
+      if (!isAbort(e)) {
+        const message = friendlyError(e?.message ?? 'Chart refresh failed')
+        error.value = message
+        chartError.value = message
+      }
       throw e
     } finally {
       if (chartAbort === controller) chartAbort = null
@@ -142,7 +147,10 @@ export function useApi() {
         marketOpen.value = Boolean(snapshot.market_open)
       }
     }
-    if (chartResult.status === 'fulfilled') chart.value = chartResult.value
+    if (chartResult.status === 'fulfilled') {
+      chart.value = chartResult.value
+      chartError.value = null
+    }
     if (purityResult.status === 'fulfilled') purity.value = purityResult.value
     if (configResult.status === 'fulfilled') config.value = configResult.value
     if (todayResult.status === 'fulfilled') today.value = todayResult.value
@@ -159,16 +167,24 @@ export function useApi() {
   // The backend records a chart snapshot every 5 minutes, so refetch the
   // selected range on the same cadence while the page stays open.
   async function refreshChartData() {
+    const previousChartError = chartError.value
     try {
       chart.value = await loadChart()
+      chartError.value = null
+      if (previousChartError && error.value === previousChartError) error.value = null
     } catch (e) {
+      // Keep the last good chart hidden behind the error state; loadChart has
+      // already recorded why the request failed.
       if (isAbort(e)) return
-      chart.value = { labels: [], gold: [], silver: [], live: false }
     }
   }
 
   function refreshChart(range) {
     chartRange.value = range
+    return refreshChartData()
+  }
+
+  function retryChart() {
     return refreshChartData()
   }
 
@@ -202,9 +218,11 @@ export function useApi() {
     marketOpen,
     loading,
     error,
+    chartError,
     chartRange,
     connected,
     refreshChart,
+    retryChart,
     retryLoad,
   }
 }

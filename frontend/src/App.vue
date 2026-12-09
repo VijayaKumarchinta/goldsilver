@@ -18,8 +18,10 @@ const {
   marketOpen,
   loading,
   error,
+  chartError,
   chartRange,
   refreshChart,
+  retryChart,
   retryLoad,
 } = useApi()
 
@@ -80,6 +82,10 @@ const chartRows = computed(() => {
 })
 
 const chartSummary = computed(() => {
+  if (chartError.value) {
+    return `Saved prices could not be loaded. ${chartError.value}`
+  }
+  if (loading.value && !chart.value) return 'Loading saved prices.'
   if (!chartRows.value.length) {
     return chart.value?.note || `No saved readings for the ${chartRange.value} range yet.`
   }
@@ -156,32 +162,40 @@ function onRangeChange(range) {
               :key="range"
               type="button"
               :aria-pressed="chartRange === range"
-              :aria-label="range === '1D' ? 'Last 1 day' : range === '7D' ? 'Last 7 days' : 'Last 30 days'"
               @click="onRangeChange(range)"
-            >{{ range }}</button>
+            >
+              {{ range }}<span class="sr-only">, {{ range === '1D' ? 'last 1 day' : range === '7D' ? 'last 7 days' : 'last 30 days' }}</span>
+            </button>
           </div>
         </div>
 
         <p class="sr-only" aria-live="polite">{{ chartSummary }}</p>
-        <div
-          class="chart-area"
-          role="img"
-          :aria-label="`Saved ${chartRange} history: gold in rupees per 10 grams, silver in rupees per gram`"
-        >
-          <PriceChart
-            v-if="chart?.labels?.length"
-            :labels="chart.labels"
-            :gold-data="chart.gold"
-            :silver-data="chart.silver"
-            :live="chart.live"
-          />
+        <div class="chart-area">
+          <div v-if="chartError" class="chart-empty">
+            <strong>Could not load saved prices</strong>
+            <span>{{ chartError }}</span>
+            <button type="button" @click="retryChart">Try again</button>
+          </div>
+          <div
+            v-else-if="chart?.labels?.length"
+            class="chart-graphic"
+            role="img"
+            :aria-label="`Saved ${chartRange} history: gold in rupees per 10 grams, silver in rupees per gram`"
+          >
+            <PriceChart
+              :labels="chart.labels"
+              :gold-data="chart.gold"
+              :silver-data="chart.silver"
+              :live="chart.live"
+            />
+          </div>
           <div v-else class="chart-empty">
-            <strong>No saved readings in this range</strong>
-            <span>{{ chart?.note || 'Readings appear once the backend records them.' }}</span>
+            <strong>{{ loading ? 'Loading saved prices' : 'No saved readings in this range' }}</strong>
+            <span>{{ loading ? 'Fetching the selected range…' : (chart?.note || 'Readings appear once the backend records them.') }}</span>
           </div>
         </div>
 
-        <details v-if="chartRows.length" class="chart-data">
+        <details v-if="chartRows.length && !chartError" class="chart-data">
           <summary>View these readings as a table</summary>
           <div class="chart-data-scroll" role="region" aria-label="Historical gold and silver prices" tabindex="0">
             <table>
@@ -390,6 +404,18 @@ function onRangeChange(range) {
 
 .chart-empty strong { color: var(--ink-2); font-size: 13px; }
 .chart-empty span { max-width: 380px; font-size: 12px; }
+
+.chart-empty button {
+  min-height: 44px;
+  margin-top: 4px;
+  padding: 8px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+}
 
 .chart-data { margin: 0 17px 15px; color: var(--ink-2); font-size: 11px; }
 .chart-data summary {

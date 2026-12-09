@@ -98,10 +98,19 @@ function buildOption() {
       : { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' })
   }
 
+  // Narrow phones need the fixed gutters back for the plot area; the axis
+  // labels still fit at 11px with these smaller insets.
+  const narrow = (chartContainer.value?.clientWidth ?? window.innerWidth) < 480
+
   return {
     backgroundColor: 'transparent',
     animation: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-    grid: { left: 62, right: 58, top: 42, bottom: 40 },
+    grid: {
+      left: narrow ? 52 : 62,
+      right: narrow ? 48 : 58,
+      top: 42,
+      bottom: 40,
+    },
     // Y-axis names label each series. A legend is added as visible, non-color
     // composable text in the chart area so viewers relying on anything beyond
     // colour can tell the lines apart; it duplicates the axis names only.
@@ -278,9 +287,10 @@ function observeSize(el) {
 function handleResize() {
   if (resizeTimer) clearTimeout(resizeTimer)
   resizeTimer = setTimeout(() => {
-    if (chartInstance && chartContainer.value) {
-      chartInstance.resize()
-    }
+    if (!chartInstance || !chartContainer.value) return
+    chartInstance.resize()
+    // Rebuild the option so the grid insets follow the new width.
+    updateChart()
   }, 100)
 }
 
