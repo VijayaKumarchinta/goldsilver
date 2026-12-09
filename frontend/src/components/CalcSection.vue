@@ -30,6 +30,11 @@ const weight = ref(10)
 // payload should leave this example blank, not break the page around it.
 const rateFx = computed(() => (props.fx == null ? 0 : props.fx))
 
+// The worked example needs a real FX rate and a positive weight. Rendering it
+// with 0 or with a null weight produced "₹0.00" and "0.0000" before.
+const hasFx = computed(() => Number.isFinite(Number(props.fx)) && Number(props.fx) > 0)
+const hasWeight = computed(() => Number.isFinite(Number(weight.value)) && Number(weight.value) > 0)
+
 // Short wrappers so the template reads like the description: quote, base,
 // taxed per gram, taxed per 10 g, tax amount on 10 g.
 const quoteFx = (quote) => spotQuoteFx(quote, props.fx) ?? 0
@@ -100,7 +105,7 @@ const perUnit = (value, unit) => {
     <p class="calc-constant">1 troy ounce = 31.1034768 grams</p>
 
     <p class="calc-example">
-      <template v-if="gold">
+      <template v-if="gold && hasFx">
         Gold is quoted in the open market in US dollars per troy ounce and then
         converted to rupees. Silver is quoted the same way, as 999 fine silver.
         Bullion Desk shows the Indian read in rupees per gram and rupees per 10
@@ -121,6 +126,7 @@ const perUnit = (value, unit) => {
         99.9% fine purity. Whenever you change the unit, the weight, or the karat
         here, the worked price changes with it.
       </template>
+      <span v-else-if="gold">USD/INR rate unavailable for this reading, so the worked example cannot be shown.</span>
     </p>
 
     <p class="calc-note">
@@ -161,19 +167,21 @@ const perUnit = (value, unit) => {
           v-model.number="weight"
           min="0.1"
           step="0.1"
+          :aria-invalid="hasWeight ? undefined : 'true'"
+          aria-describedby="weight-hint"
         />
-        <span class="calc-controls-hint">{{ unit === 'g' ? 'grams' : '×10 g' }}</span>
+        <span class="calc-controls-hint" id="weight-hint">grams</span>
       </div>
     </fieldset>
 
-    <p v-if="unit === 'g' && gold" class="calc-example">
+    <p v-if="unit === 'g' && gold && hasFx" class="calc-example">
       <template v-for="row in karatRows" :key="row.label">
         <strong>{{ row.label }}</strong>: {{ money(perUnit(row.perGram, unit)) }} per gram before tax,
         <strong>{{ money(exampleWeightPerUnit(row.landed10g)) }}</strong> landed for the entered weight.
       </template>
     </p>
 
-    <p v-if="unit === 'g10' && gold" class="calc-example">
+    <p v-if="unit === 'g10' && gold && hasFx" class="calc-example">
       <template v-for="row in karatRows" :key="row.label">
         <strong>{{ row.label }}</strong>: {{ money(perUnit(row.perGram, unit)) }} per 10 grams before tax,
         <strong>{{ money(exampleWeightPerUnit(row.landed10g)) }}</strong> landed for the entered weight.

@@ -9,6 +9,7 @@ import {
   karatFactor,
 } from '../utils/quoteConvert.js'
 import { money, pct } from '../utils/format.js'
+import { validateWeight } from '../utils/weight.js'
 
 const props = defineProps({
   metal: { type: String, required: true }, // 'gold' | 'silver'
@@ -22,7 +23,7 @@ const props = defineProps({
 const isGold = computed(() => props.metal === 'gold')
 const title = computed(() => (isGold.value ? 'Gold' : 'Silver'))
 const emoji = computed(() => (isGold.value ? '🥇' : '🥈'))
-const KARATS = KARAT_FACTORS ? ['24K', '22K', '18K'] : []
+const KARATS = Object.keys(KARAT_FACTORS)
 
 const karat = ref('24K')
 const unit = ref('g10')
@@ -73,11 +74,15 @@ const changeClass = computed(() => {
 
 const stale = computed(() => props.quote?.feed_status !== 'LIVE')
 
+// The backend range is per gram; convert it to the unit the card is showing
+// so the range and the headline are always in the same unit.
 const rangeText = computed(() => {
   const low = Number(props.day?.low_inr_per_gram)
   const high = Number(props.day?.high_inr_per_gram)
   if (!Number.isFinite(low) || !Number.isFinite(high)) return ''
-  return `Today so far ${money(low)} – ${money(high)} per g`
+  const scale = unit.value === 'g10' ? 10 : 1
+  const suffix = unit.value === 'g10' ? 'per 10 g' : 'per g'
+  return `Today so far ${money(low * scale)} – ${money(high * scale)} ${suffix}`
 })
 
 // Announce only user-initiated changes; the live feed must not read every
@@ -103,9 +108,29 @@ function setUnit(value) {
   announcePrice()
 }
 
-function setWeight(value) {
-  const n = Number(value)
-  if (Number.isFinite(n) && n > 0) weight.value = n
+// The input keeps its own draft so an invalid entry is visible and explained
+// instead of silently leaving the old weight in place.
+const weightInput = ref('10')
+const weightError = ref('')
+
+function onWeightInput(event) {
+  weightInput.value = event.target.value
+  weightError.value = validateWeight(weightInput.value).error
+}
+
+// On blur an invalid entry snaps back to the weight the figures were computed
+// from, so the field can never disagree with the price on screen.
+function commitWeight() {
+  const { value } = validateWeight(weightInput.value)
+  if (value === null) {
+    weightInput.value = String(weight.value)
+    weightError.value = ''
+    return
+  }
+  weight.value = value
+  weightInput.value = String(value)
+  weightError.value = ''
+  announceWeight()
 }
 
 const footerWeightGrams = computed(() => weight.value)
@@ -161,12 +186,14 @@ const footerValue = computed(() => {
         class="quote-weight-input"
         min="0.1"
         step="0.1"
-        :value="weight"
-        :aria-describedby="`${metal}-weight-unit`"
-        @input="setWeight($event.target.value)"
-        @change="announceWeight"
+        :value="weightInput"
+        :aria-describedby="weightError ? `${metal}-weight-unit ${metal}-weight-error` : `${metal}-weight-unit`"
+        :aria-invalid="weightError ? 'true' : undefined"
+        @input="onWeightInput"
+        @change="commitWeight"
       />
       <span class="quote-weight-hint" :id="`${metal}-weight-unit`">grams</span>
+      <span v-if="weightError" class="quote-weight-error" :id="`${metal}-weight-error`" role="alert">{{ weightError }}</span>
     </p>
 
     <p class="quote-change" :class="changeClass">
@@ -432,6 +459,12 @@ const footerValue = computed(() => {
 
 .quote-weight-hint {
   color: var(--ink-2);
+}
+
+.quote-weight-error {
+  color: var(--down);
+  font-size: 11px;
+  font-weight: 650;
 }
 
 .quote-karat-switch {

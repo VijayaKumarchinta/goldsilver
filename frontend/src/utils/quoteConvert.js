@@ -8,16 +8,19 @@ import { effectiveTaxRate, spotBasePerGram } from './spotEstimate.js'
  * This helper keeps the tax math on the same footing as the card view so the
  * "Includes duty + GST" lines are not a separate computation.
  */
-export const KARAT_FACTORS = ['24K', '22K', '18K'].reduce((acc, label, i) => {
-  acc[label] = (24 - i * 2) / 24
-  return acc
-}, {})
+// Written explicitly: a generated formula previously gave 18K a factor of
+// 20/24, which disagreed with the Worker (18/24) and the calculation section.
+export const KARAT_FACTORS = {
+  '24K': 1,
+  '22K': 22 / 24,
+  '18K': 18 / 24,
+}
 
 export const SILVER_KARAT = '999'
 
 export function karatFactor(label) {
   if (label in KARAT_FACTORS) return KARAT_FACTORS[label]
-  if (label === SILVER_KARAT || label === '999') return 1
+  if (label === SILVER_KARAT) return 1
   // Unknown karat: fall back to 24K-equivalent instead of throwing so a
   // partial purity payload does not break the card around it.
   return 1

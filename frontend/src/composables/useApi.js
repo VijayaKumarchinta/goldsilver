@@ -109,9 +109,9 @@ export function useApi() {
       return await getJson(`/prices/chart/${chartRange.value}`, 'Chart refresh', controller.signal)
     } catch (e) {
       if (!isAbort(e)) {
-        const message = friendlyError(e?.message ?? 'Chart refresh failed')
-        error.value = message
-        chartError.value = message
+        // Chart failures belong to the chart panel. Writing the global error as
+        // well produced a banner and an in-panel error for one failure.
+        chartError.value = friendlyError(e?.message ?? 'Chart refresh failed')
       }
       throw e
     } finally {
@@ -155,7 +155,7 @@ export function useApi() {
     if (configResult.status === 'fulfilled') config.value = configResult.value
     if (todayResult.status === 'fulfilled') today.value = todayResult.value
 
-    const failure = [latestResult, chartResult, purityResult]
+    const failure = [latestResult, purityResult]
       .find((result) => result.status === 'rejected' && !isAbort(result.reason))
     if (failure) {
       const message = friendlyError(failure.reason?.message || 'Some dashboard data could not be loaded')
@@ -167,11 +167,9 @@ export function useApi() {
   // The backend records a chart snapshot every 5 minutes, so refetch the
   // selected range on the same cadence while the page stays open.
   async function refreshChartData() {
-    const previousChartError = chartError.value
     try {
       chart.value = await loadChart()
       chartError.value = null
-      if (previousChartError && error.value === previousChartError) error.value = null
     } catch (e) {
       // Keep the last good chart hidden behind the error state; loadChart has
       // already recorded why the request failed.

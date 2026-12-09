@@ -5,7 +5,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { money, pct, formatDate, formatDateTime } from '../src/utils/format.js'
+import { money, pct, formatDate, formatDateTime, formatTime } from '../src/utils/format.js'
 
 test('money uses Indian digit grouping and two decimals by default', () => {
   assert.equal(money(155000), '₹1,55,000.00')
@@ -31,4 +31,18 @@ test('date and time keep the IST day across a UTC midnight boundary', () => {
   const formatted = formatDateTime('2026-12-03T18:30:00.000Z')
   assert.match(formatted, /04 Dec 2026/)
   assert.match(formatted, /00:00/)
+})
+
+test('missing numbers render a dash, never NaN or a fabricated zero', () => {
+  assert.equal(money(Number.NaN), '–')
+  assert.equal(money(null), '–')
+  assert.equal(money(undefined), '–')
+  assert.equal(money(0), '₹0.00')
+  assert.equal(pct(Number.NaN), '–')
+})
+
+test('missing timestamps render a dash instead of Invalid Date', () => {
+  assert.equal(formatDate('not-a-date'), '–')
+  assert.equal(formatDateTime('not-a-date'), '–')
+  assert.equal(formatTime('not-a-date'), '–')
 })

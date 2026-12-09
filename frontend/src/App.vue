@@ -127,7 +127,7 @@ function onRangeChange(range) {
       <p class="sr-only" aria-live="polite">{{ statusText }}</p>
       <div v-if="error" class="error-banner" role="alert">
         {{ error }}
-        <button v-if="!prices" type="button" @click="retryLoad">Try again</button>
+        <button type="button" @click="retryLoad">Try again</button>
       </div>
 
       <section class="quote-grid" aria-label="Current prices">
