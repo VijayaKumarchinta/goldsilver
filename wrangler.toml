@@ -5,7 +5,7 @@ compatibility_date = "2026-12-02"
 # Frontend -> Backend API base URL.
 # The dashboard calls the deployed Worker instead of the local /api proxy.
 [env.production]
-VITE_API_BASE = "https://goldbot-api.vijayakumar-chinta15.workers.dev"
+VITE_API_BASE = "https://goldbot-api.vijayakumar-chinta15.workers.dev/api"
 
 [build]
 pages_build_output_dir = "frontend/dist"
