@@ -1,22 +1,22 @@
 <script setup>
-import { computed } from 'vue'
-import { useTheme } from '../composables/useTheme'
+import { computed } from 'vue';
+import { useTheme } from '../composables/useTheme';
 
 const props = defineProps({
   marketStatus: { type: String, required: true },
-})
+});
 
-const { theme, toggle: toggleTheme } = useTheme()
-const isDark = computed(() => theme.value === 'dark')
+const { theme, toggle: toggleTheme } = useTheme();
+const isDark = computed(() => theme.value === 'dark');
 const statusWord = computed(() => {
-  if (!props.marketStatus) return ''
-  if (props.marketStatus.startsWith('Live')) return 'Live'
-  if (props.marketStatus.startsWith('Delayed')) return 'Delayed'
-  if (props.marketStatus.startsWith('Market closed')) return 'Closed'
-  if (props.marketStatus.startsWith('Connecting')) return 'Connecting…'
-  if (props.marketStatus.startsWith('Prices unavailable')) return 'Unavailable'
-  return props.marketStatus.split('·')[0].trim().split(' ')[0]
-})
+  if (!props.marketStatus) return '';
+  if (props.marketStatus.startsWith('Live')) return 'Live';
+  if (props.marketStatus.startsWith('Delayed')) return 'Delayed';
+  if (props.marketStatus.startsWith('Market closed')) return 'Closed';
+  if (props.marketStatus.startsWith('Connecting')) return 'Connecting…';
+  if (props.marketStatus.startsWith('Prices unavailable')) return 'Unavailable';
+  return props.marketStatus.split('·')[0].trim().split(' ')[0];
+});
 </script>
 
 <template>
@@ -24,9 +24,16 @@ const statusWord = computed(() => {
     <div class="header-inner">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="9"/>
-            <path d="M12 3v18M3 12h18"/>
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 3v18M3 12h18" />
           </svg>
         </span>
         <span class="brand-text">
@@ -47,12 +54,32 @@ const statusWord = computed(() => {
           :aria-label="isDark ? 'Switch to light mode' : 'Switch to dark mode'"
           @click="toggleTheme"
         >
-          <svg v-if="isDark" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-            <circle cx="12" cy="12" r="4"/>
-            <path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/>
+          <svg
+            v-if="isDark"
+            viewBox="0 0 24 24"
+            width="15"
+            height="15"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="4" />
+            <path
+              d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"
+            />
           </svg>
-          <svg v-else viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-            <path d="M20.5 15.6A8.8 8.8 0 0 1 8.4 3.5 8.8 8.8 0 1 0 20.5 15.6Z"/>
+          <svg
+            v-else
+            viewBox="0 0 24 24"
+            width="15"
+            height="15"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            aria-hidden="true"
+          >
+            <path d="M20.5 15.6A8.8 8.8 0 0 1 8.4 3.5 8.8 8.8 0 1 0 20.5 15.6Z" />
           </svg>
           {{ isDark ? 'Light' : 'Dark' }}
         </button>
@@ -102,14 +129,17 @@ const statusWord = computed(() => {
   color: var(--gold);
 }
 
-.brand-mark svg { width: 20px; height: 20px; }
+.brand-mark svg {
+  width: 20px;
+  height: 20px;
+}
 
 .brand-text {
   font-family: Georgia, 'Times New Roman', serif;
   font-size: 20px;
   font-weight: 700;
   line-height: 1;
-  letter-spacing: -.01em;
+  letter-spacing: -0.01em;
 }
 
 .brand-text small {
@@ -118,11 +148,15 @@ const statusWord = computed(() => {
   color: var(--mute);
   font-size: 9px;
   font-weight: 700;
-  letter-spacing: .14em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
 }
 
-.header-right { display: flex; align-items: center; gap: 8px; }
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 
 .header-status {
   display: flex;
@@ -150,9 +184,15 @@ const statusWord = computed(() => {
   white-space: nowrap;
 }
 
-.header-status[data-tone="delayed"] .header-status-dot { background: var(--gold); }
-.header-status[data-tone="closed"] .header-status-dot { background: var(--silver); }
-.header-status[data-tone="unknown"] .header-status-dot { background: var(--mute); }
+.header-status[data-tone='delayed'] .header-status-dot {
+  background: var(--gold);
+}
+.header-status[data-tone='closed'] .header-status-dot {
+  background: var(--silver);
+}
+.header-status[data-tone='unknown'] .header-status-dot {
+  background: var(--mute);
+}
 
 .icon-btn {
   min-height: 44px;
@@ -168,12 +208,18 @@ const statusWord = computed(() => {
   color: var(--ink-2);
   font-size: 12px;
   font-weight: 650;
-  transition: border-color .16s ease, background .16s ease, color .16s ease;
+  transition:
+    border-color 0.16s ease,
+    background 0.16s ease,
+    color 0.16s ease;
 }
 
-.icon-btn:hover { border-color: var(--ink-2); color: var(--ink); }
+.icon-btn:hover {
+  border-color: var(--ink-2);
+  color: var(--ink);
+}
 
-.icon-btn[aria-pressed="true"] {
+.icon-btn[aria-pressed='true'] {
   background: var(--bg);
   border-color: var(--line-strong);
   color: var(--ink);
@@ -192,26 +238,60 @@ const statusWord = computed(() => {
 }
 
 @media (max-width: 760px) {
-  .header-inner { padding: 0 16px; }
-  .brand-text { font-size: 17px; }
-  .brand-text small { font-size: 8px; }
+  .header-inner {
+    padding: 0 16px;
+  }
+  .brand-text {
+    font-size: 17px;
+  }
+  .brand-text small {
+    font-size: 8px;
+  }
 }
 
 @media (max-width: 640px) {
-  .header-inner { padding: 0 16px; }
-  .brand-text { font-size: 16px; }
-  .brand-text small { display: none; }
-  .header-status { padding: 4px 8px; }
-  .header-status-word { font-size: 10px; }
+  .header-inner {
+    padding: 0 16px;
+  }
+  .brand-text {
+    font-size: 16px;
+  }
+  .brand-text small {
+    display: none;
+  }
+  .header-status {
+    padding: 4px 8px;
+  }
+  .header-status-word {
+    font-size: 10px;
+  }
 }
 
 @media (max-width: 400px) {
-  .header-inner { gap: 8px; padding: 0 12px; }
-  .brand { min-width: 0; }
-  .brand-mark { width: 30px; height: 30px; }
-  .brand-mark svg { width: 18px; height: 18px; }
-  .brand-text { font-size: 14px; }
-  .header-right { flex: none; }
-  .icon-btn { min-width: 0; padding: 6px 8px; }
+  .header-inner {
+    gap: 8px;
+    padding: 0 12px;
+  }
+  .brand {
+    min-width: 0;
+  }
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+  }
+  .brand-mark svg {
+    width: 18px;
+    height: 18px;
+  }
+  .brand-text {
+    font-size: 14px;
+  }
+  .header-right {
+    flex: none;
+  }
+  .icon-btn {
+    min-width: 0;
+    padding: 6px 8px;
+  }
 }
 </style>

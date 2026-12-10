@@ -1,11 +1,11 @@
 <script setup>
-import { computed } from 'vue'
+import { computed } from 'vue';
 
 // The bot's public handle is deployment-specific and must not be guessed.
 // Set VITE_TELEGRAM_BOT (without the @) at build time; without it the panel
 // still explains the bot but points at Telegram rather than a wrong account.
-const username = String(import.meta.env.VITE_TELEGRAM_BOT || '').replace(/^@/, '')
-const href = computed(() => (username ? `https://t.me/${username}?start=web` : 'https://t.me'))
+const username = String(import.meta.env.VITE_TELEGRAM_BOT || '').replace(/^@/, '');
+const href = computed(() => (username ? `https://t.me/${username}?start=web` : 'https://t.me'));
 </script>
 
 <template>
@@ -45,7 +45,7 @@ const href = computed(() => (username ? `https://t.me/${username}?start=web` : '
   color: var(--gold);
   font-size: 11px;
   font-weight: 800;
-  letter-spacing: .12em;
+  letter-spacing: 0.12em;
 }
 
 .telegram-cta h2 {
@@ -53,10 +53,15 @@ const href = computed(() => (username ? `https://t.me/${username}?start=web` : '
   color: var(--ink);
   font-size: 19px;
   font-weight: 750;
-  letter-spacing: -.02em;
+  letter-spacing: -0.02em;
 }
 
-.telegram-cta p { margin: 0; color: var(--ink-2); font-size: 12px; line-height: 1.6; }
+.telegram-cta p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
 
 .cta-schedule {
   display: flex;
@@ -101,9 +106,15 @@ const href = computed(() => (username ? `https://t.me/${username}?start=web` : '
   text-decoration: none;
 }
 
-.cta-button:hover { opacity: .9; }
+.cta-button:hover {
+  opacity: 0.9;
+}
 
 @media (max-width: 760px) {
-  .telegram-cta { align-items: flex-start; flex-direction: column; gap: 14px; }
+  .telegram-cta {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 14px;
+  }
 }
 </style>
