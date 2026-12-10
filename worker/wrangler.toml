@@ -6,10 +6,8 @@ workers_dev = true
 # Workers now export a Durable Object class and serve a WebSocket upgrade
 # route. Register both in one migration so deploys create the DO namespace.
 [[migrations]]
-# Phase 1: add new_sqlite_classes once the Durable Object uses SQLite storage.
-# Until then, the Worker's DurableObjectNamespace binding and the WebSocket
-# hibernation API are enabled by the DO namespace binding and a "v1" migration,
-# because the LiveHub class is declared in the Worker's exports.
+# Add LiveHub Durable Object class for WebSocket live streaming.
+new_classes = ["LiveHub"]
 tag = "v1"
 
 # Two triggers, both inside the Workers Free allowance of five per account:
