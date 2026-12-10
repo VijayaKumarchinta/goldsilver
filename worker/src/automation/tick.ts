@@ -50,6 +50,7 @@ export interface TickResult {
   /** Deliveries were held by the operator; nothing was queued. */
   paused?: boolean;
   feedError?: string;
+  snapshot?: Snapshot;
 }
 
 export async function claimSlot(env: Env, slotKey: string, now: Date): Promise<boolean> {
@@ -92,6 +93,8 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
     const opens = await todayOpen(env.DB, now);
     snapshot = snapshotFromQuote(env, quote, opens, now);
     result.captured_at = snapshot.captured_at;
+    result.snapshot = snapshot;
+
   } catch (error) {
     // Keep the previous quote in place; the feed-health block tells the
     // dashboard how stale it is. Never overwrite a good reading with nothing.
@@ -182,8 +185,6 @@ async function fanOutAlerts(env: Env, snapshot: Snapshot, now: Date): Promise<nu
 
   // Alerts need a snapshot id for the ledger, but only when something fires.
   // A quiet tick writes no alert snapshot, because no job references it.
-  if (moves.length === 0 && priceTargets.length === 0) return 0;
-
   const snapshotId = await saveSnapshot(env, snapshot, "alert");
 
   // One move alert per metal per hour: the hour bucket in the slot key gives

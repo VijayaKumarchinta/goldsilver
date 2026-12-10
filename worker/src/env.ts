@@ -29,6 +29,15 @@ export interface Env {
   ALERT_MOVE_PERCENT?: string;
   /** Scheduled price messages per chat per IST day. Default 15. */
   DAILY_MESSAGE_CAP?: string;
+
+  // Phase 1: Durable Object that broadcasts the latest quote to live clients.
+  LIVE_HUB?: DurableObjectNamespace;
+
+  // Live streaming: direct API fetch configuration.
+  /** Timeout for live stream API fetch, in milliseconds. Default 10000. */
+  LIVE_STREAM_TIMEOUT_MS?: string;
+  /** Maximum age of API quote before it's considered stale for live streaming. Default 60. */
+  LIVE_STREAM_STALE_SECONDS?: string;
 }
 
 export function num(value: string | undefined, fallback: number): number {
