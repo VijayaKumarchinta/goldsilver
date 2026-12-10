@@ -1,0 +1,26 @@
+name: Live dashboard smoke
+
+# Production is uploaded manually with `npm run deploy`, so a push-triggered
+# check would race (or test) the previous deployment. Monitor the live alias on
+# a schedule and allow an on-demand run after a deploy instead.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: Deployed dashboard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check Chrome availability
+        run: google-chrome --version || chromium --version
+      - name: Check live dashboard
+        run: python frontend/smoke_test_dashboard.py

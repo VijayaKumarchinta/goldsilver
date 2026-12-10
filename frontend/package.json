@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "node --test test/*.test.js",
     "test:unit": "vitest run",
+    "deploy": "npm run build && npx --yes wrangler pages deploy dist --project-name goldbot-dashboard --branch main --commit-dirty=true",
     "lint": "eslint src --ext .js,.vue",
     "format": "prettier --write src test *.md"
   },
