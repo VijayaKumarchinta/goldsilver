@@ -3,26 +3,25 @@ import { ref, watch } from 'vue'
 const STORAGE_KEY = 'bullion-display-prefs'
 
 /**
- * Shared display preferences for the quote cards and the calculation section.
- * Unit and weight are the only preferences shared across the page; karat
- * selection stays card-local because each card may be on a different purity.
+ * The one display preference shared across the page: the price unit used by
+ * the quote cards. Weight now belongs to the calculator's local state, and
+ * karat selection stays card-local because each card may show a different
+ * purity.
  *
  * Persisted in sessionStorage so a refresh keeps the user's last choice
  * without leaking across tabs (that would be localStorage).
  */
 
 let unit = null
-let weight = null
 let initialized = false
 
 function readStored() {
   try {
     const raw = sessionStorage.getItem(STORAGE_KEY)
     if (!raw) return null
+    // Older entries also stored a weight; only the unit is read now.
     const parsed = JSON.parse(raw)
-    if (parsed && typeof parsed === 'object' && parsed.unit && parsed.weight != null) {
-      return parsed
-    }
+    return parsed?.unit === 'g' || parsed?.unit === 'g10' ? parsed.unit : null
   } catch {
     // Session storage can be blocked in private mode; fall back to defaults.
   }
@@ -32,35 +31,26 @@ function readStored() {
 function init() {
   if (initialized) return
   initialized = true
-  const stored = readStored()
-  unit = ref(stored?.unit === 'g' ? 'g' : 'g10')
-  weight = ref(stored?.weight != null ? Number(stored.weight) : 10)
-  watch([unit, weight], () => {
-    try {
-      sessionStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ unit: unit.value, weight: weight.value }),
-      )
-    } catch {
-      // Defensive only; the prefs are still correct in-memory.
-    }
-  }, { immediate: true, flush: 'sync' })
-}
-
-function ensure() {
-  if (!initialized) init()
+  unit = ref(readStored() === 'g' ? 'g' : 'g10')
+  watch(
+    unit,
+    () => {
+      try {
+        sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ unit: unit.value }))
+      } catch {
+        // Defensive only; the preference is still correct in-memory.
+      }
+    },
+    { immediate: true, flush: 'sync' },
+  )
 }
 
 export function useDisplayPrefs() {
-  ensure()
+  if (!initialized) init()
   return {
     unit,
-    weight,
     setUnit(value) {
       if (value === 'g' || value === 'g10') unit.value = value
-    },
-    setWeight(value) {
-      weight.value = value
     },
   }
 }
@@ -70,5 +60,4 @@ export function useDisplayPrefs() {
 export function resetDisplayPrefs() {
   initialized = false
   unit = null
-  weight = null
 }

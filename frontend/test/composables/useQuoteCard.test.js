@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest'
 import { useQuoteCard } from '../../src/composables/useQuoteCard.js'
-import { ref } from 'vue'
 
 describe('useQuoteCard', () => {
   const goldQuote = {
@@ -8,6 +7,7 @@ describe('useQuoteCard', () => {
     open: 69500,
     feed_status: 'LIVE',
     usd_oz: 2642.12,
+    tax_percent: 18.45,
   }
 
   const silverQuote = {
@@ -28,36 +28,19 @@ describe('useQuoteCard', () => {
     high_inr_per_gram: 7050,
   }
 
-  const fx = 83.1234
-
   it('returns null headline for a missing quote', () => {
-    const model = useQuoteCard({ metal: 'gold', quote: null, fx, day })
+    const model = useQuoteCard({ metal: 'gold', quote: null, day })
     expect(model.headlineValue.value).toBe(null)
+    expect(model.landedValue.value).toBe(null)
   })
 
   it('returns the spot per 10 g for gold 24K in g10 unit', () => {
-    const model = useQuoteCard({
-      metal: 'gold',
-      quote: goldQuote,
-      fx,
-      day,
-      karat: '24K',
-      unit: 'g10',
-      weight: 10,
-    })
+    const model = useQuoteCard({ metal: 'gold', quote: goldQuote, day, karat: '24K', unit: 'g10' })
     expect(model.headlineValue.value).toBe(70000)
   })
 
   it('returns the spot per gram for gold 24K in g unit', () => {
-    const model = useQuoteCard({
-      metal: 'gold',
-      quote: goldQuote,
-      fx,
-      day,
-      karat: '24K',
-      unit: 'g',
-      weight: 10,
-    })
+    const model = useQuoteCard({ metal: 'gold', quote: goldQuote, day, karat: '24K', unit: 'g' })
     expect(model.headlineValue.value).toBe(7000)
   })
 
@@ -65,13 +48,10 @@ describe('useQuoteCard', () => {
     const model = useQuoteCard({
       metal: 'gold',
       quote: goldQuote,
-      fx,
       purity: goldPurity,
       karat: '22K',
       unit: 'g10',
-      weight: 10,
     })
-    // 22K: 22/24 of 24K spot = 70000 * 22/24 = 64166.67
     expect(model.headlineValue.value).toBeCloseTo(64166.67, 2)
   })
 
@@ -79,268 +59,118 @@ describe('useQuoteCard', () => {
     const model = useQuoteCard({
       metal: 'gold',
       quote: goldQuote,
-      fx,
       purity: goldPurity,
       karat: '18K',
       unit: 'g10',
-      weight: 10,
     })
-    // 18K: 18/24 of 24K spot = 70000 * 18/24 = 52500
     expect(model.headlineValue.value).toBe(52500)
   })
 
   it('returns the spot rate unchanged for silver', () => {
-    const model = useQuoteCard({
-      metal: 'silver',
-      quote: silverQuote,
-      fx,
-      day,
-      karat: '999',
-      unit: 'g10',
-      weight: 10,
-    })
+    const model = useQuoteCard({ metal: 'silver', quote: silverQuote, day, karat: '999' })
     expect(model.headlineValue.value).toBe(1200)
   })
 
-  it('returns the change percentage', () => {
+  it('adds the effective levy to the estimated landed value', () => {
+    const model = useQuoteCard({ metal: 'gold', quote: goldQuote, day, unit: 'g10' })
+    expect(model.landedValue.value).toBeCloseTo(70000 * 1.1845, 4)
+  })
+
+  it('uses the config percent when the reading has no stored tax', () => {
     const model = useQuoteCard({
       metal: 'gold',
-      quote: goldQuote,
-      fx,
+      quote: { ...goldQuote, tax_percent: null },
       day,
-      karat: '24K',
-      unit: 'g10',
-      weight: 10,
+      taxPercent: 10,
     })
-    // (70000 - 69500) / 69500 * 100 = 0.7194...
+    expect(model.landedValue.value).toBeCloseTo(77000, 4)
+  })
+
+  it('returns the change percentage', () => {
+    const model = useQuoteCard({ metal: 'gold', quote: goldQuote, day })
     expect(model.change.value).toBeCloseTo(0.7194, 4)
   })
 
   it('returns null change when the open is missing', () => {
-    const model = useQuoteCard({
-      metal: 'gold',
-      quote: { ...goldQuote, open: null },
-      fx,
-      day,
-    })
+    const model = useQuoteCard({ metal: 'gold', quote: { ...goldQuote, open: null }, day })
     expect(model.change.value).toBe(null)
   })
 
-  it('returns neutral direction for zero change', () => {
-    const model = useQuoteCard({
-      metal: 'gold',
-      quote: { ...goldQuote, open: 70000 },
-      fx,
-      day,
-    })
-    expect(model.changeDirection.value).toBe('neutral')
-  })
-
-  it('returns up direction for positive change', () => {
-    const model = useQuoteCard({
-      metal: 'gold',
-      quote: goldQuote,
-      fx,
-      day,
-    })
-    expect(model.changeDirection.value).toBe('up')
-  })
-
-  it('returns down direction for negative change', () => {
-    const model = useQuoteCard({
-      metal: 'gold',
-      quote: { ...goldQuote, open: 70500 },
-      fx,
-      day,
-    })
-    expect(model.changeDirection.value).toBe('down')
-  })
-
-  it('returns stale true when feed_status is not LIVE', () => {
-    const model = useQuoteCard({
-      metal: 'gold',
-      quote: { ...goldQuote, feed_status: 'STALE' },
-      fx,
-      day,
-    })
-    expect(model.stale.value).toBe(true)
-  })
-
-  it('returns stale false when feed_status is LIVE', () => {
-    const model = useQuoteCard({
-      metal: 'gold',
-      quote: goldQuote,
-      fx,
-      day,
-    })
-    expect(model.stale.value).toBe(false)
+  it('returns neutral, up and down directions', () => {
+    expect(useQuoteCard({ metal: 'gold', quote: { ...goldQuote, open: 70000 } }).changeDirection.value).toBe('neutral')
+    expect(useQuoteCard({ metal: 'gold', quote: goldQuote }).changeDirection.value).toBe('up')
+    expect(useQuoteCard({ metal: 'gold', quote: { ...goldQuote, open: 70500 } }).changeDirection.value).toBe('down')
   })
 
   it('converts the day range to the selected unit', () => {
-    const modelG10 = useQuoteCard({
-      metal: 'gold',
-      quote: goldQuote,
-      fx,
-      day,
-      karat: '24K',
-      unit: 'g10',
-      weight: 10,
-    })
-    expect(modelG10.dayRange.value.text).toContain('per 10 g')
-    expect(modelG10.dayRange.value.low).toBe(69500)
-    expect(modelG10.dayRange.value.high).toBe(70500)
+    const g10 = useQuoteCard({ metal: 'gold', quote: goldQuote, day, unit: 'g10' })
+    expect(g10.dayRange.value.text).toContain('per 10 g')
+    expect(g10.dayRange.value.low).toBe(69500)
+    expect(g10.dayRange.value.high).toBe(70500)
 
-    const modelG = useQuoteCard({
-      metal: 'gold',
-      quote: goldQuote,
-      fx,
-      day,
-      karat: '24K',
-      unit: 'g',
-      weight: 10,
-    })
-    expect(modelG.dayRange.value.text).toContain('per g')
-    expect(modelG.dayRange.value.low).toBe(6950)
-    expect(modelG.dayRange.value.high).toBe(7050)
+    const grams = useQuoteCard({ metal: 'gold', quote: goldQuote, day, unit: 'g' })
+    expect(grams.dayRange.value.text).toContain('per g')
+    expect(grams.dayRange.value.low).toBe(6950)
   })
 
   it('returns null day range when low or high is missing', () => {
     const model = useQuoteCard({
       metal: 'gold',
       quote: goldQuote,
-      fx,
       day: { low_inr_per_gram: 6950 },
     })
     expect(model.dayRange.value).toBe(null)
+    expect(model.rangePosition.value).toBe(null)
   })
 
-  it('returns the per-gram fact for gold 24K', () => {
-    const model = useQuoteCard({
+  it('places the price inside the range bar', () => {
+    const model = useQuoteCard({ metal: 'gold', quote: goldQuote, day, unit: 'g10' })
+    expect(model.rangePosition.value).toBeCloseTo(50, 6)
+  })
+
+  it('clamps the range marker at the ends', () => {
+    const above = useQuoteCard({
       metal: 'gold',
-      quote: goldQuote,
-      fx,
+      quote: { ...goldQuote, inr_10g: 80000 },
       day,
-      karat: '24K',
       unit: 'g10',
-      weight: 10,
     })
-    expect(model.perGramFact.value).toBe(7000)
-  })
-
-  it('returns the per-gram fact for gold 22K from the purity table', () => {
-    const model = useQuoteCard({
+    expect(above.rangePosition.value).toBe(100)
+    const below = useQuoteCard({
       metal: 'gold',
-      quote: goldQuote,
-      fx,
-      purity: goldPurity,
-      karat: '22K',
-      unit: 'g10',
-      weight: 10,
-    })
-    expect(model.perGramFact.value).toBeCloseTo(6416.67, 2)
-  })
-
-  it('returns the breakdown for a valid quote and fx', () => {
-    const quoteWithTax = { ...goldQuote, tax_percent: 18.45 }
-    const model = useQuoteCard({
-      metal: 'gold',
-      quote: quoteWithTax,
-      fx,
+      quote: { ...goldQuote, inr_10g: 60000 },
       day,
-      karat: '24K',
       unit: 'g10',
-      weight: 10,
     })
-    expect(model.breakdown.value).not.toBeNull()
-    // baseW = perGram * weight = 7061.01 * 10 ≈ 70610
-    expect(model.breakdown.value.baseW).toBeCloseTo(70610, 0)
-    expect(model.breakdown.value.landW).toBeGreaterThan(model.breakdown.value.baseW)
+    expect(below.rangePosition.value).toBe(0)
   })
 
-  it('returns null breakdown when fx is missing', () => {
-    const model = useQuoteCard({
-      metal: 'gold',
-      quote: goldQuote,
-      fx: null,
-      day,
-    })
-    expect(model.breakdown.value).toBe(null)
+  it('filters unusable sparkline readings', () => {
+    const model = useQuoteCard({ metal: 'gold', quote: goldQuote, spark: [1, null, 'x', 2] })
+    expect(model.sparkValues.value).toEqual([1, 2])
   })
 
   it('returns karat options only for gold', () => {
-    const goldModel = useQuoteCard({
-      metal: 'gold',
-      quote: goldQuote,
-      fx,
-      day,
-    })
-    expect(goldModel.karatOptions.value).toEqual(['24K', '22K', '18K'])
-
-    const silverModel = useQuoteCard({
-      metal: 'silver',
-      quote: silverQuote,
-      fx,
-      day,
-    })
-    expect(silverModel.karatOptions.value).toEqual([])
+    expect(useQuoteCard({ metal: 'gold', quote: goldQuote }).karatOptions.value).toEqual([
+      '24K',
+      '22K',
+      '18K',
+    ])
+    expect(useQuoteCard({ metal: 'silver', quote: silverQuote }).karatOptions.value).toEqual([])
   })
 
   it('returns the karat label for gold and silver', () => {
-    const goldModel = useQuoteCard({
-      metal: 'gold',
-      quote: goldQuote,
-      fx,
-      day,
-      karat: '22K',
-    })
-    expect(goldModel.karatLabel.value).toBe('22K')
-
-    const silverModel = useQuoteCard({
-      metal: 'silver',
-      quote: silverQuote,
-      fx,
-      day,
-    })
-    expect(silverModel.karatLabel.value).toBe('999')
+    expect(useQuoteCard({ metal: 'gold', quote: goldQuote, karat: '22K' }).karatLabel.value).toBe('22K')
+    expect(useQuoteCard({ metal: 'silver', quote: silverQuote }).karatLabel.value).toBe('999')
   })
 
-  it('returns the title and emoji for each metal', () => {
-    const goldModel = useQuoteCard({
-      metal: 'gold',
-      quote: goldQuote,
-      fx,
-      day,
-    })
-    expect(goldModel.title.value).toBe('Gold')
-    expect(goldModel.emoji.value).toBe('🥇')
-
-    const silverModel = useQuoteCard({
-      metal: 'silver',
-      quote: silverQuote,
-      fx,
-      day,
-    })
-    expect(silverModel.title.value).toBe('Silver')
-    expect(silverModel.emoji.value).toBe('🥈')
+  it('returns the title for each metal', () => {
+    expect(useQuoteCard({ metal: 'gold', quote: goldQuote }).title.value).toBe('Gold')
+    expect(useQuoteCard({ metal: 'silver', quote: silverQuote }).title.value).toBe('Silver')
   })
 
-  it('returns unit label for each unit', () => {
-    const modelG10 = useQuoteCard({
-      metal: 'gold',
-      quote: goldQuote,
-      fx,
-      day,
-      unit: 'g10',
-    })
-    expect(modelG10.unitLabel.value).toBe('per 10 g')
-
-    const modelG = useQuoteCard({
-      metal: 'gold',
-      quote: goldQuote,
-      fx,
-      day,
-      unit: 'g',
-    })
-    expect(modelG.unitLabel.value).toBe('per g')
+  it('returns the unit label for each unit', () => {
+    expect(useQuoteCard({ metal: 'gold', quote: goldQuote, unit: 'g10' }).unitLabel.value).toBe('per 10 g')
+    expect(useQuoteCard({ metal: 'gold', quote: goldQuote, unit: 'g' }).unitLabel.value).toBe('per g')
   })
 })

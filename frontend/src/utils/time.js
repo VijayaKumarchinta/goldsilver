@@ -33,6 +33,25 @@ export function formatISTTime(value, options = {}) {
   })
 }
 
+/** Age in words, shared by the status pill, live summary and chart tooltip. */
+export function formatAge(seconds) {
+  if (seconds == null || !Number.isFinite(seconds)) return 'just now'
+  const whole = Math.max(0, Math.round(seconds))
+  if (whole < 60) return `${whole} s ago`
+  const minutes = Math.floor(whole / 60)
+  if (minutes < 60) return `${minutes} m ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} h ago`
+  return `${Math.floor(hours / 24)} d ago`
+}
+
+/** Relative age such as "12 s ago" / "4 h ago", for chart tooltips. */
+export function relativeAge(value) {
+  const date = parseTimestamp(value)
+  if (!date) return '–'
+  return formatAge((Date.now() - date.getTime()) / 1000)
+}
+
 /** Date with day, month and year, plus time, 24-hour by default. */
 export function formatISTDateTime(value, options = {}) {
   const date = parseTimestamp(value)

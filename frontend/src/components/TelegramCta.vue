@@ -36,8 +36,9 @@ const href = computed(() => (username ? `https://t.me/${username}?start=web` : '
   gap: 24px;
   padding: 20px 22px;
   border: 1px solid var(--line);
-  border-radius: 11px;
-  background: linear-gradient(135deg, var(--gold-soft), var(--panel) 70%);
+  border-radius: var(--radius-panel);
+  background: var(--panel-glass);
+  backdrop-filter: blur(8px);
 }
 
 .cta-eyebrow {

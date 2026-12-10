@@ -55,4 +55,16 @@ defineProps({
 .panel-control {
   flex: none;
 }
+
+@media (max-width: 760px) {
+  .panel-head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .panel-control {
+    width: 100%;
+  }
+}
 </style>

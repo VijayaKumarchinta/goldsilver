@@ -6,49 +6,48 @@ import PriceChart from '../../src/components/PriceChart.vue'
 describe('PriceChart', () => {
   const baseProps = {
     labels: ['2026-12-08T12:00:00Z', '2026-12-09T12:00:00Z'],
-    goldData: [4180, 4200],
-    silverData: [0.64, 0.65],
+    values: [4180, 4200],
+    name: '24K',
+    unit: '₹ / 10 g',
+    describedby: 'chart-table',
   }
 
   beforeEach(() => {
     vi.restoreAllMocks()
   })
 
-  it('renders a placeholder when there are no labels', () => {
-    const wrapper = mount(PriceChart, { props: { labels: [], goldData: [], silverData: [] } })
+  it('renders the empty message when there are no labels', () => {
+    const wrapper = mount(PriceChart, { props: { labels: [], values: [] } })
     expect(wrapper.find('.chart-placeholder').exists()).toBe(true)
-    expect(wrapper.find('.chart-placeholder span').text()).toBe('No historical data yet')
+    expect(wrapper.find('.chart-placeholder span').text()).toBe(
+      'No saved prices for this range yet.',
+    )
+    wrapper.unmount()
   })
 
-  it('renders a chart-wrap container when labels are present', () => {
+  it('renders one chart container when labels are present', () => {
     const wrapper = mount(PriceChart, { props: baseProps })
     expect(wrapper.find('.chart-wrap').exists()).toBe(true)
+    expect(wrapper.findAll('.chart-wrap')).toHaveLength(1)
+    wrapper.unmount()
   })
 
-  it('renders both legend rows when data is present', () => {
+  it('makes the chart a single focusable stop described by the table', () => {
     const wrapper = mount(PriceChart, { props: baseProps })
-    const legends = wrapper.findAll('.legend-row')
-    expect(legends.length).toBe(2)
-    expect(legends[0].text()).toContain('Gold')
-    expect(legends[0].text()).toContain('₹ per 10 g')
-    expect(legends[1].text()).toContain('Silver')
-    expect(legends[1].text()).toContain('₹ per g')
-  })
-
-  it('has a gold swatch with a solid background and a silver swatch with a dashed border', () => {
-    const wrapper = mount(PriceChart, { props: baseProps })
-    const swatches = wrapper.findAll('.legend-swatch')
-    expect(swatches[0].attributes('style')).toContain('background')
-    expect(swatches[1].attributes('style')).toContain('border-top')
-    expect(swatches[1].attributes('style')).toContain('dashed')
+    const chart = wrapper.find('.chart-wrap')
+    expect(chart.attributes('tabindex')).toBe('0')
+    expect(chart.attributes('aria-describedby')).toBe('chart-table')
+    expect(chart.attributes('aria-label')).toContain('24K')
+    wrapper.unmount()
   })
 
   it('updates when props change', async () => {
-    const wrapper = mount(PriceChart, { props: { labels: [], goldData: [], silverData: [] } })
+    const wrapper = mount(PriceChart, { props: { labels: [], values: [] } })
     expect(wrapper.find('.chart-placeholder').exists()).toBe(true)
     await wrapper.setProps(baseProps)
     await nextTick()
     expect(wrapper.find('.chart-placeholder').exists()).toBe(false)
     expect(wrapper.find('.chart-wrap').exists()).toBe(true)
+    wrapper.unmount()
   })
 })

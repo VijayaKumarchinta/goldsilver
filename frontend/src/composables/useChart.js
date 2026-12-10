@@ -92,7 +92,6 @@ export function useChart() {
   return {
     chart,
     chartError,
-    chartRange,
     loading,
     refresh,
     retry,

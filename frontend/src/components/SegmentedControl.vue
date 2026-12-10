@@ -10,6 +10,9 @@ const props = defineProps({
   },
   label: { type: String, default: '' },
   name: { type: String, default: '' },
+  // 'sm' keeps dense chart/series pickers compact without losing the 44 px
+  // target, which stays on the control wrapper.
+  size: { type: String, default: 'md' },
 })
 
 const emit = defineEmits(['update:modelValue'])
@@ -43,9 +46,9 @@ const groupLabel = computed(() => props.label || props.name)
 <template>
   <div
     class="segmented"
+    :class="{ 'segmented-sm': size === 'sm' }"
     role="group"
     :aria-label="groupLabel"
-    :aria-labelledby="groupLabel ? undefined : undefined"
   >
     <button
       v-for="option in options"
@@ -54,10 +57,20 @@ const groupLabel = computed(() => props.label || props.name)
       class="segmented-option"
       :class="{ 'segmented-option-selected': option.value === selected }"
       :aria-pressed="option.value === selected"
-      :aria-label="option.label"
+      :aria-label="option.ariaLabel || option.label"
       @click="select(option)"
       @keydown="(e) => keydown(e, option)"
     >
+      <span
+        v-if="option.swatch"
+        class="segmented-swatch"
+        :class="{
+          'segmented-swatch-dashed': option.swatch.dashed,
+          'segmented-swatch-dotted': option.swatch.dotted,
+        }"
+        :style="{ color: option.swatch.color }"
+        aria-hidden="true"
+      ></span>
       {{ option.label }}
     </button>
   </div>
@@ -73,7 +86,16 @@ const groupLabel = computed(() => props.label || props.name)
   background: var(--bg);
 }
 
+.segmented-sm .segmented-option {
+  padding: 6px 9px;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
 .segmented-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   min-height: 44px;
   padding: 6px 12px;
   border: 0;
@@ -101,7 +123,23 @@ const groupLabel = computed(() => props.label || props.name)
 }
 
 .segmented-option:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+
+.segmented-swatch {
+  width: 14px;
+  height: 0;
+  flex: none;
+  border-top: 2px solid currentColor;
+  border-radius: 2px;
+}
+
+.segmented-swatch-dashed {
+  border-top-style: dashed;
+}
+
+.segmented-swatch-dotted {
+  border-top-style: dotted;
 }
 </style>

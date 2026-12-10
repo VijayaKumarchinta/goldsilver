@@ -1,184 +1,305 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
-import HeaderBar from './components/HeaderBar.vue';
-import StatusCard from './components/StatusCard.vue';
-import MarketContext from './components/MarketContext.vue';
-import CalcSection from './components/CalcSection.vue';
-import PriceChart from './components/PriceChart.vue';
-import QuoteCard from './components/QuoteCard.vue';
-import TelegramCta from './components/TelegramCta.vue';
+import HeaderBar from './components/HeaderBar.vue'
+import MarketContext from './components/MarketContext.vue'
+import CalcSection from './components/CalcSection.vue'
+import PanelHead from './components/PanelHead.vue'
+import PriceChart from './components/PriceChart.vue'
+import QuoteCard from './components/QuoteCard.vue'
+import SegmentedControl from './components/SegmentedControl.vue'
+import TelegramCta from './components/TelegramCta.vue'
 
-import { toNumber } from './api/client.js';
-
-import { useChart } from './composables/useChart';
-
-import { useDashboard } from './composables/useDashboard';
-
-import { formatDateTime, formatTime, money } from './utils/format.js';
+import { useChart } from './composables/useChart.js'
+import { useDashboard } from './composables/useDashboard.js'
+import { useDisplayPrefs } from './composables/useDisplayPrefs.js'
+import { CHART_SERIES } from './utils/chartOption.js'
+import { formatDateTime, money, pct } from './utils/format.js'
+import { formatAge } from './utils/time.js'
 
 const {
-  config,
-
-  today,
-
   prices,
-
   purity,
-
+  today,
+  config,
   marketOpen,
-
   loading,
-
   error,
-
+  feedError,
+  lastSyncAt,
+  liveHistory,
   retryLoad,
-} = useDashboard();
+} = useDashboard()
 
 const {
   chart,
-
   chartError,
-
-  chartRange,
-
   loading: chartLoading,
-
   refresh: refreshChart,
-
   retry: retryChart,
-} = useChart();
+} = useChart()
 
-const gold = computed(() => prices.value?.metals?.XAU ?? null);
+const { unit, setUnit } = useDisplayPrefs()
 
-const silver = computed(() => prices.value?.metals?.XAG ?? null);
+const gold = computed(() => prices.value?.metals?.XAU ?? null)
+const silver = computed(() => prices.value?.metals?.XAG ?? null)
+const goldPurity = computed(() => purity.value?.purity ?? [])
+const source = computed(() => gold.value?.source || 'gold-api.com')
 
-const goldPurity = computed(() => purity.value?.purity || []);
-
-const usdInrRate = computed(() => {
-  return toNumber(prices.value?.fx?.USD_INR) ?? null;
-});
-
-const usdInr = computed(() => {
-  const rate = usdInrRate.value;
-
-  return rate === null ? '–' : rate.toFixed(4);
-});
-
-const source = computed(() => gold.value?.source || 'gold-api.com');
-
-// One status word for the header, plus its full wording for the live region.
-
-const statusText = computed(() => {
-  if (!prices.value) return loading.value ? 'Connecting…' : 'Prices unavailable';
-
-  const time = prices.value.captured_at
-    ? `${formatTime(prices.value.captured_at)} IST`
-    : 'unknown time';
-
-  if (prices.value.feed?.stale) return `Delayed · last update ${time}`;
-
-  if (marketOpen.value) return 'Live';
-
-  return `Market closed · last price ${time}`;
-});
-
-const statusTone = computed(() => {
-  if (!prices.value) return 'unknown';
-
-  if (prices.value.feed?.stale) return 'delayed';
-
-  return marketOpen.value ? 'live' : 'closed';
-});
-
-// Chart values are saved readings, not live quotes.
-
-function chartValue(value) {
-  if (value === null || value === undefined || value === '') return null;
-
-  const number = Number(value);
-
-  return Number.isFinite(number) ? number : null;
+function toNumber(value) {
+  const number = Number(value)
+  return Number.isFinite(number) ? number : null
 }
 
-const CHART_ROW_CAP = 500;
+function purityLot(label) {
+  const row = goldPurity.value.find((entry) => entry.label === label)
+  return toNumber(row?.per_lot)
+}
 
+// Market strip, INR only (§6).
+const gold24k = computed(() => purityLot('Gold 24K') ?? toNumber(gold.value?.inr_10g))
+const gold22k = computed(() => {
+  const lot = purityLot('Gold 22K')
+  if (lot !== null) return lot
+  const base = gold24k.value
+  return base === null ? null : (base * 22) / 24
+})
+const silverKg = computed(() => {
+  const per10 = purityLot('Silver 999')
+  if (per10 !== null) return per10 * 100
+  const perGram = toNumber(silver.value?.inr_per_gram)
+  return perGram === null ? null : perGram * 1000
+})
+
+const goldTaxPercent = computed(() => toNumber(config.value?.effective_tax_percent?.gold))
+const silverTaxPercent = computed(() => toNumber(config.value?.effective_tax_percent?.silver))
+
+const goldSpark = computed(() => liveHistory.value.map((reading) => reading.gold))
+const silverSpark = computed(() => liveHistory.value.map((reading) => reading.silver))
+
+// Status pill (§5.2). The age is time since the last reading this client
+// received, so it resets on every poll.
+const now = ref(Date.now())
+let clock = null
+const statusAge = computed(() =>
+  lastSyncAt.value ? Math.max(0, (now.value - lastSyncAt.value) / 1000) : null,
+)
+const statusState = computed(() => {
+  if (feedError.value) return 'unavailable'
+  if (!prices.value) return loading.value ? 'loading' : 'unavailable'
+  if (prices.value.feed?.stale) return 'delayed'
+  if (!marketOpen.value) return 'closed'
+  return 'live'
+})
+
+const unitOptions = [
+  { value: 'g', label: 'per gram' },
+  { value: 'g10', label: 'per 10 g' },
+]
+
+// Ticker (§18): decorative duplicate of the card values.
+const tickerItems = computed(() => {
+  const rows = []
+  if (gold.value) {
+    rows.push({
+      label: 'Gold 24K',
+      price: money(gold24k.value, 0),
+      unit: '/ 10 g',
+      move: gold.value.open ? pct(((gold24k.value - gold.value.open) / gold.value.open) * 100) : null,
+      direction: gold.value.open && gold24k.value >= gold.value.open ? 'up' : 'down',
+    })
+  }
+  if (silver.value) {
+    rows.push({
+      label: 'Silver 999',
+      price: money(silverKg.value, 0),
+      unit: '/ kg',
+      move: silver.value.open
+        ? pct(
+            ((toNumber(silver.value.inr_10g) - silver.value.open) / silver.value.open) * 100,
+          )
+        : null,
+      direction:
+        silver.value.open && toNumber(silver.value.inr_10g) >= silver.value.open ? 'up' : 'down',
+    })
+  }
+  return rows
+})
+
+// Chart ------------------------------------------------------------------
+const selectedRange = ref('Live')
+const selectedSeries = ref('24K')
+
+const rangeOptions = [
+  { value: 'Live', label: 'Live' },
+  { value: '1D', label: '1D' },
+  { value: '7D', label: '7D' },
+  { value: '30D', label: '30D' },
+]
+
+// The series list lives in chartOption; only the theme-aware swatch colours
+// are page concerns here.
+const SERIES_SWATCH = {
+  '24K': 'var(--series-24k)',
+  '22K': 'var(--series-22k)',
+  '18K': 'var(--series-18k)',
+  999: 'var(--series-999)',
+}
+
+const seriesOptions = CHART_SERIES.map((series) => ({
+  value: series.value,
+  label: series.value,
+  ariaLabel: series.value === '999' ? 'Silver 999' : `Gold ${series.value}`,
+  swatch: {
+    color: SERIES_SWATCH[series.value],
+    dashed: series.line === 'dashed',
+    dotted: series.line === 'dotted',
+  },
+}))
+
+const seriesDef = computed(
+  () => CHART_SERIES.find((entry) => entry.value === selectedSeries.value) || CHART_SERIES[0],
+)
+
+const liveMode = computed(() => selectedRange.value === 'Live')
+
+// Rows normalise both sources to per-10 g gold and per-kg silver.
 const chartRows = computed(() => {
-  if (!Array.isArray(chart.value?.labels)) return [];
-
-  const rows = chart.value.labels
-    .map((label, index) => ({
-      key: `${label}-${index}`,
-
-      label: formatDateTime(label) + ' IST',
-
-      gold: chartValue(chart.value.gold?.[index]),
-
-      silver: chartValue(chart.value.silver?.[index]),
+  const cap = 500
+  if (liveMode.value) {
+    const rows = liveHistory.value.map((reading) => ({
+      at: reading.at,
+      gold: reading.gold,
+      silver: reading.silver === null ? null : reading.silver * 100,
     }))
-    .filter((row) => row.gold !== null || row.silver !== null);
-
-  if (rows.length > CHART_ROW_CAP) {
-    return rows.slice(-CHART_ROW_CAP);
+    return rows.slice(-cap)
   }
+  const labels = chart.value?.labels
+  if (!Array.isArray(labels)) return []
+  const rows = labels.map((label, index) => {
+    const silverPerGram = toNumber(chart.value.silver?.[index])
+    return {
+      at: label,
+      gold: toNumber(chart.value.gold?.[index]),
+      silver: silverPerGram === null ? null : silverPerGram * 1000,
+    }
+  })
+  return rows.slice(-cap)
+})
 
-  return rows;
-});
+const selectedValues = computed(() =>
+  chartRows.value.map((row) =>
+    selectedSeries.value === '999'
+      ? row.silver
+      : row.gold === null
+        ? null
+        : row.gold * seriesDef.value.factor,
+  ),
+)
 
-const chartRowsCapped = computed(
-  () => chartRows.value.length >= CHART_ROW_CAP && chart.value?.labels?.length > CHART_ROW_CAP,
-);
+const chartLabels = computed(() => chartRows.value.map((row) => row.at))
 
-const chartSummary = computed(() => {
-  if (chartError.value) {
-    return `Saved prices could not be loaded. ${chartError.value}`;
-  }
-
-  if (chartLoading.value && !chart.value) return 'Loading saved prices.';
-
-  if (!chartRows.value.length) {
-    return chart.value?.note || `No saved readings for the ${chartRange.value} range yet.`;
-  }
-
-  const last = chartRows.value[chartRows.value.length - 1];
-
-  const parts = [];
-
-  if (last.gold !== null) parts.push(`gold ${money(last.gold)} per 10 g`);
-
-  if (last.silver !== null) parts.push(`silver ${money(last.silver)} per g`);
-
-  return `${chartRange.value} saved prices: ${chartRows.value.length} readings, latest ${last.label}. ${parts.join('; ')}.`;
-});
+const chartEmptyText = computed(() =>
+  liveMode.value ? 'Waiting for the next live reading.' : 'No saved prices for this range yet.',
+)
 
 function onRangeChange(range) {
-  if (range === chartRange.value) return;
-
-  refreshChart(range);
+  if (range === selectedRange.value) return
+  selectedRange.value = range
+  if (range !== 'Live') refreshChart(range)
 }
+
+function changePct(value, latest) {
+  if (value === null || latest === null || !latest) return '–'
+  const change = ((value - latest) / latest) * 100
+  return `${change >= 0 ? '+' : '−'}${Math.abs(change).toFixed(2)}%`
+}
+
+const tableRows = computed(() => {
+  const values = selectedValues.value
+  const latest = [...values].reverse().find((value) => value !== null) ?? null
+  const rows = chartRows.value.map((row, index) => {
+    const value = values[index] ?? null
+    return {
+      key: `${row.at}-${index}`,
+      time: formatDateTime(row.at) + ' IST',
+      value: value === null ? '–' : money(value, 0),
+      change: changePct(value, latest),
+    }
+  })
+  return rows.slice(-200)
+})
+
+// Calculator -------------------------------------------------------------
+const calcRef = ref(null)
+
+function openCalculator({ metal, purity: karat }) {
+  calcRef.value?.openFor(metal, karat)
+}
+
+// A polite summary is announced at most every 30 s; the ticking pill is not.
+const statusSummary = ref('')
+let summaryTimer = null
+
+function refreshSummary() {
+  if (!prices.value) return
+  const goldText = money(gold24k.value, 0)
+  const silverText = money(silverKg.value, 0)
+  const age = statusAge.value === null ? '' : `, updated ${formatAge(statusAge.value)}`
+  statusSummary.value = `Gold ${goldText} per 10 grams, Silver ${silverText} per kilogram${age}.`
+}
+
+// Announce once when the first snapshot lands, then at most every 30 s.
+watch(prices, (next, previous) => {
+  if (next && !previous) refreshSummary()
+})
+
+onMounted(() => {
+  clock = setInterval(() => {
+    now.value = Date.now()
+  }, 1000)
+  refreshSummary()
+  summaryTimer = setInterval(refreshSummary, 30_000)
+})
+
+onUnmounted(() => {
+  clearInterval(clock)
+  clearInterval(summaryTimer)
+})
 </script>
 
 <template>
   <div class="app">
     <a class="skip-link" href="#main">Skip to prices</a>
 
-    <HeaderBar :market-status="statusText" />
+    <HeaderBar
+      :state="statusState"
+      :age="statusAge"
+      :captured-at="prices?.captured_at ?? null"
+      :retry="retryLoad"
+    />
+
+    <div v-if="tickerItems.length" class="ticker" aria-hidden="true">
+      <div class="ticker-track">
+        <div v-for="copy in 2" :key="copy" class="ticker-group">
+          <span v-for="item in tickerItems" :key="`${copy}-${item.label}`" class="ticker-item">
+            <b>{{ item.label }}</b>
+            <span class="ticker-price">{{ item.price }}</span>
+            <span>{{ item.unit }}</span>
+            <span v-if="item.move" :class="item.direction">{{ item.move }}</span>
+          </span>
+        </div>
+      </div>
+    </div>
 
     <main id="main" class="main" tabindex="-1" :aria-busy="loading && !prices ? 'true' : undefined">
       <section class="intro">
-        <div>
-          <p class="eyebrow">PRECIOUS METALS · INDIA</p>
-          <h1>Gold &amp; silver prices in India</h1>
-          <p class="lede">International spot converted to INR · All timestamps in IST.</p>
-        </div>
-        <StatusCard
-          status="{{ statusText }}"
-          :tone="statusTone"
-          :captured-at="prices?.captured_at ?? null"
-        />
+        <p class="eyebrow">PRECIOUS METALS · INDIA</p>
+        <h1>Bullion prices in India</h1>
+        <p class="lede">International spot converted to INR · All timestamps in IST.</p>
       </section>
 
-      <p class="sr-only" aria-live="polite">{{ statusText }}</p>
+      <p class="sr-only" aria-live="polite">{{ statusSummary }}</p>
 
       <div v-if="error" class="error-banner" role="alert">
         {{ error }}
@@ -186,12 +307,22 @@ function onRangeChange(range) {
       </div>
 
       <MarketContext
-        :usd-inr="usdInrRate"
-        :gold-usd-oz="gold?.usd_oz ?? null"
-        :silver-usd-oz="silver?.usd_oz ?? null"
+        :gold24k="gold24k"
+        :gold22k="gold22k"
+        :silver-kg="silverKg"
         :source="source"
-        :captured-at="prices?.captured_at ?? null"
       />
+
+      <div class="unit-row">
+        <span class="unit-row-label">Price unit</span>
+        <SegmentedControl
+          :model-value="unit"
+          :options="unitOptions"
+          label="Price unit"
+          name="price-unit"
+          @update:model-value="setUnit"
+        />
+      </div>
 
       <section class="quote-grid" aria-label="Current prices">
         <template v-if="prices">
@@ -200,163 +331,146 @@ function onRangeChange(range) {
             :quote="gold"
             :day="today?.gold"
             :purity="goldPurity"
-            :fx="usdInrRate"
+            :unit="unit"
+            :tax-percent="goldTaxPercent"
+            :spark="goldSpark"
+            @calculate="openCalculator"
           />
-
-          <QuoteCard metal="silver" :quote="silver" :day="today?.silver" :fx="usdInrRate" />
+          <QuoteCard
+            metal="silver"
+            :quote="silver"
+            :day="today?.silver"
+            :unit="unit"
+            :tax-percent="silverTaxPercent"
+            :spark="silverSpark"
+            @calculate="openCalculator"
+          />
         </template>
 
         <template v-else-if="loading">
-          <div class="quote-card skeleton" aria-hidden="true">
+          <div class="skeleton" aria-hidden="true">
             <span class="skeleton-line short"></span>
-
             <span class="skeleton-line price"></span>
-
             <span class="skeleton-line"></span>
+            <span class="skeleton-line block"></span>
           </div>
-
-          <div class="quote-card skeleton" aria-hidden="true">
+          <div class="skeleton" aria-hidden="true">
             <span class="skeleton-line short"></span>
-
             <span class="skeleton-line price"></span>
-
             <span class="skeleton-line"></span>
+            <span class="skeleton-line block"></span>
+          </div>
+        </template>
+
+        <template v-else>
+          <div v-for="metal in ['gold', 'silver']" :key="metal" class="quote-unavailable">
+            <p class="quote-unavailable-metal">{{ metal === 'gold' ? 'Gold' : 'Silver' }}</p>
+            <p class="quote-unavailable-value" aria-hidden="true">–</p>
+            <p class="quote-unavailable-note">
+              Price unavailable. The feed could not be reached.
+            </p>
           </div>
         </template>
       </section>
 
-      <section class="panel chart-panel" aria-labelledby="chart-title">
-        <div class="panel-head">
-          <div>
-            <p class="eyebrow">PRICE HISTORY</p>
+      <section class="panel chart-panel" aria-label="Saved price history">
+        <PanelHead
+          eyebrow="PRICE HISTORY"
+          title="Saved prices over time"
+          caption="Each point is a saved reading, not a live quote."
+        >
+          <template #control>
+            <SegmentedControl
+              :model-value="selectedRange"
+              :options="rangeOptions"
+              label="Chart range"
+              name="chart-range"
+              size="sm"
+              @update:model-value="onRangeChange"
+            />
+          </template>
+        </PanelHead>
 
-            <h2 id="chart-title">Saved gold and silver prices</h2>
-
-            <p class="caption">Each point is a saved reading, not a live quote.</p>
-          </div>
-
-          <div class="range-switch" role="group" aria-label="Chart range">
-            <button
-              v-for="range in ['1D', '7D', '30D']"
-              :key="range"
-              type="button"
-              :aria-pressed="chartRange === range"
-              @click="onRangeChange(range)"
-            >
-              {{ range
-              }}<span class="sr-only"
-                >,
-                {{
-                  range === '1D' ? 'last 1 day' : range === '7D' ? 'last 7 days' : 'last 30 days'
-                }}</span
-              >
-            </button>
-          </div>
+        <div class="series-row">
+          <SegmentedControl
+            :model-value="selectedSeries"
+            :options="seriesOptions"
+            label="Chart series"
+            name="chart-series"
+            size="sm"
+            @update:model-value="selectedSeries = $event"
+          />
+          <span class="series-unit data">{{ seriesDef.value }} · {{ seriesDef.unit }}</span>
         </div>
 
-        <p class="sr-only" aria-live="polite">{{ chartSummary }}</p>
-
         <div class="chart-area">
-          <div v-if="chartError" class="chart-empty">
-            <strong>Could not load saved prices</strong>
-
-            <span>{{ chartError }}</span>
-
-            <button type="button" @click="retryChart">Try again</button>
+          <div v-if="!liveMode && chartError" class="chart-empty">
+            <strong>Price history couldn't load</strong>
+            <span>Prices above are unaffected.</span>
+            <button type="button" @click="retryChart">Retry</button>
           </div>
 
-          <div
-            v-else-if="chart?.labels?.length"
-            class="chart-graphic"
-            role="img"
-            :aria-label="`Saved ${chartRange} history: gold in rupees per 10 grams, silver in rupees per gram`"
-          >
+          <div v-else-if="chartLabels.length > 1" class="chart-graphic">
             <PriceChart
-              :labels="chart.labels"
-              :gold-data="chart.gold"
-              :silver-data="chart.silver"
+              :labels="chartLabels"
+              :values="selectedValues"
+              :name="selectedSeries"
+              :unit="seriesDef.unit"
+              :line="seriesDef.line"
+              describedby="chart-table"
             />
           </div>
 
           <div v-else class="chart-empty">
-            <strong>{{
-              chartLoading ? 'Loading saved prices' : 'No saved readings in this range'
-            }}</strong>
-
-            <span>{{
-              chartLoading
-                ? 'Fetching the selected range…'
-                : chart?.note || 'Readings appear once the backend records them.'
-            }}</span>
+            <strong>{{ chartLoading && !liveMode ? 'Loading saved prices' : chartEmptyText }}</strong>
+            <span v-if="chartLoading && !liveMode">Fetching the selected range…</span>
+            <span v-else>Readings appear here once they are recorded.</span>
           </div>
         </div>
 
-        <details v-if="chartRows.length && !chartError" class="chart-data">
+        <details v-if="tableRows.length" class="chart-data">
           <summary>View these readings as a table</summary>
-
-          <div
-            class="chart-data-scroll"
-            role="region"
-            aria-label="Historical gold and silver prices"
-            tabindex="0"
-          >
-            <table>
-              <caption class="sr-only">
-                Saved prices for the selected range
-              </caption>
-
+          <div class="chart-data-scroll" role="region" aria-label="Historical prices" tabindex="0">
+            <table id="chart-table">
+              <caption class="sr-only">Saved prices for the selected series and range</caption>
               <thead>
                 <tr>
                   <th scope="col">Date and time (IST)</th>
-
-                  <th scope="col">Gold, ₹ / 10 g</th>
-
-                  <th scope="col">Silver, ₹ / g</th>
+                  <th scope="col">Series</th>
+                  <th scope="col">Price</th>
+                  <th scope="col">Unit</th>
+                  <th scope="col">% change</th>
                 </tr>
               </thead>
-
               <tbody>
-                <tr v-for="row in chartRows" :key="row.key">
-                  <th scope="row">{{ row.label }}</th>
-
-                  <td>{{ row.gold === null ? '–' : money(row.gold) }}</td>
-
-                  <td>{{ row.silver === null ? '–' : money(row.silver) }}</td>
+                <tr v-for="row in tableRows" :key="row.key">
+                  <th scope="row">{{ row.time }}</th>
+                  <td>{{ seriesDef.value }}</td>
+                  <td>{{ row.value }}</td>
+                  <td>{{ seriesDef.unit }}</td>
+                  <td>{{ row.change }}</td>
                 </tr>
               </tbody>
             </table>
-
-            <p v-if="chartRowsCapped" class="chart-data-cap-note" aria-live="polite">
-              Showing the latest 500 of {{ chart.value.labels.length }} readings.
-            </p>
           </div>
         </details>
       </section>
 
       <TelegramCta />
 
-      <details class="calc-details">
-        <summary>How these prices are worked out</summary>
+      <CalcSection ref="calcRef" :gold="gold" :silver="silver" :config="config" />
 
-        <CalcSection
-          :gold="gold"
-          :fx="toNumber(prices?.fx?.USD_INR)"
-          :gold-tax-percent="config?.effective_tax_percent?.gold ?? gold?.tax_percent ?? null"
-          :config="config"
-        />
-
-        <p class="disclaimer">
-          Prices are indicative spot conversions. Dealer premiums, making charges and local taxes
-          vary. They are information, not investment advice.
-        </p>
-      </details>
+      <p class="disclaimer">
+        Prices are indicative spot conversions. Dealer premiums, making charges and local taxes vary.
+        They are information, not investment advice.
+      </p>
     </main>
 
     <footer class="site-footer">
       <span v-if="prices">Last update {{ formatDateTime(prices.captured_at) }} IST</span>
       <span v-else>Waiting for the price feed</span>
-      <span>{{ source }} · USD/INR {{ usdInr }}</span>
-      <span class="footer-disclaimer">Indicative spot conversions. Not investment advice.</span>
+      <span>{{ source }}</span>
+      <a class="footer-link" href="#calculation">How this is calculated</a>
     </footer>
   </div>
 </template>
@@ -364,147 +478,123 @@ function onRangeChange(range) {
 <style scoped>
 .main {
   display: flex;
-
   flex-direction: column;
-
-  gap: 16px;
-
-  max-width: 1120px;
-
+  gap: 20px;
+  max-width: var(--max-width);
   margin: 0 auto;
-
   padding: 28px 24px 40px;
 }
 
 .intro {
-  display: flex;
-
-  align-items: flex-end;
-
-  justify-content: space-between;
-
-  gap: 24px;
+  padding: 4px 0 0;
 }
 
 .eyebrow {
   margin: 0 0 6px;
-
   color: var(--gold);
-
-  font-size: 11px;
-
-  font-weight: 800;
-
-  letter-spacing: 0.12em;
-
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
 }
 
 .intro h1 {
   margin: 0;
-
   color: var(--ink);
-
-  font-size: clamp(25px, 3vw, 34px);
-
-  font-weight: 720;
-
-  letter-spacing: -0.04em;
-
-  line-height: 1.1;
+  font-family: var(--font-display);
+  font-size: clamp(32px, 4vw, 44px);
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
 }
 
 .lede {
   margin: 8px 0 0;
-
   color: var(--mute);
-
-  font-size: 13px;
-}
-
-.status {
-  display: flex;
-
-  align-items: center;
-
-  gap: 10px;
-
-  min-width: 250px;
-
-  padding: 11px 14px;
-
-  border: 1px solid var(--line);
-
-  border-radius: 10px;
-
-  background: var(--panel);
-}
-
-.status > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.status strong {
-  color: var(--ink);
   font-size: 12px;
 }
 
-.status span:not(.status-dot) {
+.unit-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  margin-top: 2px;
+}
+
+.unit-row-label {
   color: var(--mute);
-  font-size: 11px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
-.status-dot {
-  width: 9px;
-
-  height: 9px;
-
-  flex: none;
-
-  border-radius: 50%;
-
-  background: var(--up);
+.ticker-item .up {
+  color: var(--up);
 }
 
-.status.delayed .status-dot {
-  background: var(--gold);
-}
-
-.status.closed .status-dot {
-  background: var(--silver);
-}
-
-.status.unknown .status-dot {
-  background: var(--mute);
+.ticker-item .down {
+  color: var(--down);
 }
 
 .quote-grid {
   display: grid;
-
   grid-template-columns: repeat(2, minmax(0, 1fr));
-
-  align-items: start;
-
+  align-items: stretch;
   gap: 16px;
 }
 
+.quote-unavailable {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 320px;
+  padding: 22px 24px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+}
+
+.quote-unavailable-metal {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 24px;
+  line-height: 1;
+}
+
+.quote-unavailable-value {
+  margin: 0;
+  color: var(--mute);
+  font-size: 40px;
+  line-height: 1;
+}
+
+.quote-unavailable-note {
+  margin: auto 0 0;
+  max-width: 34ch;
+  color: var(--mute);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
 .skeleton {
+  display: flex;
+  flex-direction: column;
   gap: 14px;
-  border-top-color: var(--line);
+  min-height: 340px;
+  padding: 22px 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--panel-glass);
 }
 
 .skeleton-line {
   display: block;
-
   height: 12px;
-
   border-radius: 6px;
-
   background: var(--chip);
-
   animation: shimmer 1.4s ease-in-out infinite;
 }
 
@@ -515,6 +605,10 @@ function onRangeChange(range) {
 .skeleton-line.price {
   width: 70%;
   height: 38px;
+}
+
+.skeleton-line.block {
+  height: 84px;
 }
 
 @keyframes shimmer {
@@ -529,117 +623,42 @@ function onRangeChange(range) {
 }
 
 .panel {
-  border: 1px solid var(--line);
-
-  border-radius: 11px;
-
-  background: var(--panel);
-
   overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--panel-glass);
+  backdrop-filter: blur(8px);
 }
 
-.panel-head {
+.series-row {
   display: flex;
-
-  align-items: flex-end;
-
+  align-items: center;
   justify-content: space-between;
-
-  gap: 18px;
-
-  padding: 17px 18px 13px;
-
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 18px;
   border-bottom: 1px solid var(--line);
 }
 
-.panel-head h2 {
-  margin: 0;
-
-  color: var(--ink);
-
-  font-size: 17px;
-
-  font-weight: 750;
-
-  letter-spacing: -0.02em;
-}
-
-.caption {
-  margin: 5px 0 0;
-  color: var(--mute);
+.series-unit {
+  color: var(--ink-2);
   font-size: 11px;
-}
-
-.range-switch {
-  display: flex;
-
-  flex: none;
-
-  gap: 3px;
-
-  padding: 3px;
-
-  border: 1px solid var(--line);
-
-  border-radius: 8px;
-
-  background: var(--bg);
-}
-
-.range-switch button {
-  min-width: 44px;
-
-  min-height: 44px;
-
-  padding: 6px 8px;
-
-  border: 0;
-
-  border-radius: 5px;
-
-  background: transparent;
-
-  color: var(--mute);
-
-  font-size: 11px;
-
-  font-weight: 700;
-}
-
-.range-switch button[aria-pressed='true'] {
-  background: var(--panel);
-
-  color: var(--ink);
-
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 }
 
 .chart-area {
   min-height: 320px;
-  padding: 7px 8px 0;
-}
-
-.chart-area :deep(.chart-wrap) {
-  height: 340px;
+  padding: 6px 8px 0;
 }
 
 .chart-empty {
   display: flex;
-
   flex-direction: column;
-
   align-items: center;
-
   justify-content: center;
-
   gap: 6px;
-
-  min-height: 290px;
-
+  min-height: 280px;
   padding: 24px;
-
   color: var(--mute);
-
   text-align: center;
 }
 
@@ -655,22 +674,15 @@ function onRangeChange(range) {
 
 .chart-empty button {
   min-height: 44px;
-
   margin-top: 4px;
-
   padding: 8px 16px;
-
   border: 1px solid var(--line-strong);
-
-  border-radius: 8px;
-
+  border-radius: var(--radius-control);
   background: var(--bg);
-
   color: var(--ink);
-
   font: inherit;
-
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 650;
 }
 
 .chart-data {
@@ -681,11 +693,8 @@ function onRangeChange(range) {
 
 .chart-data summary {
   min-height: 44px;
-
   padding: 12px 0;
-
   cursor: pointer;
-
   font-weight: 650;
 }
 
@@ -694,54 +703,14 @@ function onRangeChange(range) {
   overflow: auto;
 }
 
-.chart-data table {
-  width: 100%;
-}
-
-.chart-data-cap-note {
-  margin: 6px 0 0;
-
-  color: var(--mute);
-
-  font-size: 10px;
-
-  font-style: italic;
-}
-
-.calc-details {
-  padding: 14px 18px;
-
-  border: 1px solid var(--line);
-
-  border-radius: 11px;
-
-  background: var(--panel);
-}
-
-.calc-details summary {
-  min-height: 44px;
-
-  padding: 12px 0;
-
-  cursor: pointer;
-
-  color: var(--ink);
-
-  font-size: 13px;
-
-  font-weight: 700;
-}
-
-.calc-details :deep(.calc-section) {
-  max-width: none;
-  margin-top: 12px;
-  padding: 0;
-  border: 0;
-  background: transparent;
+.chart-data-scroll:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .disclaimer {
-  margin: 12px 0 0;
+  margin: 0;
+  padding: 0 4px;
   color: var(--mute);
   font-size: 11px;
   line-height: 1.6;
@@ -750,48 +719,55 @@ function onRangeChange(range) {
 .site-footer {
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 6px 16px;
-  max-width: 1180px;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px 24px;
+  max-width: var(--max-width);
   margin: 0 auto;
   padding: 0 24px 28px;
   color: var(--mute);
   font-size: 11px;
 }
 
-.footer-disclaimer {
-  color: var(--mute);
-  font-size: 10px;
-  font-style: italic;
+.footer-link {
+  color: var(--ink-2);
+  text-underline-offset: 3px;
 }
 
 @media (max-width: 760px) {
   .main {
     gap: 14px;
-    padding: 20px 14px 24px;
+    padding: 20px 16px 28px;
   }
 
   .site-footer {
-    padding: 0 14px 24px;
-  }
-
-  .intro {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .status {
-    min-width: 0;
+    padding: 0 16px 24px;
   }
 
   .quote-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .panel-head {
+  .series-row {
     align-items: flex-start;
     flex-direction: column;
+  }
+}
+
+@media (max-width: 400px) {
+  .main {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .site-footer {
+    padding: 0 12px 24px;
+  }
+
+  .unit-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
   }
 }
 </style>

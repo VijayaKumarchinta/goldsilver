@@ -1,4 +1,5 @@
 import js from '@eslint/js'
+import globals from 'globals'
 import vuePlugin from 'eslint-plugin-vue'
 
 export default [
@@ -9,6 +10,9 @@ export default [
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: 'module',
+      // Source runs in the browser; the test directory is ignored below and
+      // keeps Node globals from its own runtime.
+      globals: { ...globals.browser },
     },
     rules: {
       'no-unused-vars': ['warn', { argsIgnorePattern: '^_' }],
@@ -25,6 +29,7 @@ export default [
         ecmaVersion: 'latest',
         sourceType: 'module',
       },
+      globals: { ...globals.browser },
     },
   },
   {

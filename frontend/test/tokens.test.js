@@ -26,7 +26,7 @@ const DARK = {
   panel: '#17140F',
   ink: '#F1EEE7',
   ink2: '#C7C0B4',
-  mute: '#A39B8D',
+  mute: '#A39C8E',
   lineStrong: '#716653',
   gold: '#E3B445',
   goldSoft: '#302719',
@@ -34,7 +34,7 @@ const DARK = {
   upBg: '#172C22',
   down: '#EF7D74',
   downBg: '#33201E',
-  accent: '#8EAFF0',
+  accent: '#7FB0FF',
 }
 
 function luminance(hex) {

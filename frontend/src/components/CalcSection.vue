@@ -1,347 +1,589 @@
-<script setup>
-import { computed, ref, watch } from 'vue'
-
-import PanelHead from './PanelHead.vue'
-import SegmentedControl from './SegmentedControl.vue'
-import QuantityField from './QuantityField.vue'
-import { useDisplayPrefs } from '../composables/useDisplayPrefs.js'
-import { money } from '../utils/format.js'
-import { TROY_OUNCE_GRAMS } from '../utils/spotEstimate.js'
-import {
-  spotQuoteFx,
-  spotBasePerGram,
-  spotTaxedPerGram,
-  spotTaxed10g,
-  spotTaxAmount10g,
-} from '../utils/spotEstimate.js'
-
-const props = defineProps({
-  gold: { type: Object, default: null },
-  fx: { type: Number, default: null },
-  goldTaxPercent: { type: Number, default: null },
-  config: { type: Object, default: null },
-})
-
-const { unit: sharedUnit, weight: sharedWeight, setUnit: setSharedUnit, setWeight: setSharedWeight } = useDisplayPrefs()
-
-// Derived FX rate for display; a missing rate leaves the example unrendered.
-const rateFx = computed(() => (props.fx == null ? 0 : props.fx))
-const hasFx = computed(() => Number.isFinite(Number(props.fx)) && Number(props.fx) > 0)
-
-// Short wrappers so the template reads like the description: converted quote,
-// base per gram, taxed per gram, taxed per 10 g, tax amount on 10 g.
-const quoteFxValue = computed(() => spotQuoteFx(props.gold, props.fx) ?? 0)
-const basePerGramValue = computed(() => spotBasePerGram(props.gold, props.fx) ?? 0)
-const taxedPerGramValue = computed(() => spotTaxedPerGram(props.gold, props.fx, props.goldTaxPercent) ?? 0)
-const taxed10gValue = computed(() => spotTaxed10g(props.gold, props.fx, props.goldTaxPercent) ?? 0)
-const taxAmount10gValue = computed(() => spotTaxAmount10g(props.gold, props.fx, props.goldTaxPercent) ?? 0)
-
-// USD amounts use the same two-decimal formatter the page uses for the quote
-// cards. Leave any non-finite value as '-' so a missing quote never prints
-// a broken number.
-const usd = (value) => {
-  const number = Number(value)
-  if (!Number.isFinite(number)) return '-'
-  return '$' + new Intl.NumberFormat('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(number)
-}
-
-// The 24K base per gram is the converted spot divided by the troy ounce.
-const base24K = computed(() => basePerGramValue.value)
-
-// Karat table rows. Each row scales the 24K base and the 24K landed 10 g by
-// the karat fraction: 22K = 22/24, 18K = 18/24. The landed 10 g figure scales
-// the same way, so every column stays internally consistent.
-const karatTableRows = computed(() => {
-  if (!props.gold || !hasFx.value) return []
-  const base = base24K.value
-  const landed10g24K = taxed10gValue.value
-  return [
-    { karat: '24K', purity: '100%', perGram: base, landed10g: landed10g24K },
-    { karat: '22K', purity: '91.7%', perGram: base * 22 / 24, landed10g: landed10g24K * 22 / 24 },
-    { karat: '18K', purity: '75%', perGram: base * 18 / 24, landed10g: landed10g24K * 18 / 24 },
-  ]
-})
-
-// Scale a landed 10 g price to the entered weight.
-const weightLanded = (landed10g) => {
-  if (landed10g == null) return null
-  const w = Number(sharedWeight.value)
-  if (!Number.isFinite(w) || w <= 0) return null
-  const gramsPerUnit = sharedUnit.value === 'g10' ? 10 : 1
-  const perGram = landed10g / gramsPerUnit
-  return perGram * w
-}
-
-// Convert a per-gram figure to the displayed unit.
-const perUnit = (value) => {
-  if (value == null) return null
-  const number = Number(value)
-  if (!Number.isFinite(number)) return null
-  return sharedUnit.value === 'g10' ? number * 10 : number
-}
-
-const unitOptions = computed(() => [
-  { value: 'g', label: 'per g' },
-  { value: 'g10', label: 'per 10 g' },
-])
-
-// Sync the shared prefs back to the calc section when they change externally.
-watch(sharedUnit, () => {})
-watch(sharedWeight, () => {})
-</script>
-
-<template>
-  <details class="calc-details">
-    <summary>How this is calculated</summary>
-
-    <section class="calc-section" aria-labelledby="calc-title">
-      <PanelHead
-        eyebrow="CALCULATION"
-        title="How these prices are worked out"
-        caption="International spot converted to INR, with import duty and GST added."
-      />
-
-      <p class="calc-intro">
-        International spot is quoted in US dollars per troy ounce. Bullion Desk
-        converts it to rupees with the current USD/INR rate, then adds import duty
-        and GST. Duty is charged on the converted price, and GST is charged on the
-        duty-paid price, so they build on each other rather than adding up
-        separately.
-      </p>
-
-      <p class="calc-constant">1 troy ounce = 31.1034768 grams</p>
-
-      <!-- Step-by-step worked example -->
-      <div v-if="gold && hasFx" class="calc-steps">
-        <p class="calc-step">
-          <strong>Step 1 — Convert USD/oz at USD/INR</strong>
-          {{ usd(gold.usd_oz) }} × {{ rateFx.toFixed(4) }} =
-          <strong>{{ money(quoteFxValue.value) }}</strong> per troy ounce.
-        </p>
-        <p class="calc-step">
-          <strong>Step 2 — Divide by the troy ounce</strong>
-          ÷ {{ TROY_OUNCE_GRAMS.toFixed(5) }} ≈
-          <strong>{{ money(basePerGramValue.value) }}</strong> / g before tax.
-        </p>
-        <p class="calc-step">
-          <strong>Step 3 — Add duty, then GST</strong>
-          duty 15% then 3% GST = 18.45% effective →
-          <strong>{{ money(taxedPerGramValue.value) }}</strong> / g,
-          <strong>{{ money(taxed10gValue.value) }}</strong> / 10 g.
-          {{ money(taxAmount10gValue.value) }} of that is duty and GST.
-        </p>
-      </div>
-
-      <!-- Karat table: per-gram spot and landed 10 g for each purity -->
-      <div v-if="karatTableRows.length" class="calc-karat-table">
-        <h3 class="calc-table-title">Karat table</h3>
-        <table class="calc-table" aria-label="Gold karat prices">
-          <thead>
-            <tr>
-              <th scope="col">Karat</th>
-              <th scope="col">Purity</th>
-              <th scope="col">Spot ₹/g</th>
-              <th scope="col">Duty + GST</th>
-              <th scope="col">Estimated landed 10 g</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in karatTableRows" :key="row.karat">
-              <td>{{ row.karat }}</td>
-              <td>{{ row.purity }}</td>
-              <td>{{ money(perUnit(row.perGram)) }}</td>
-              <td>{{ money(row.landed10g - row.perGram * 10) }}</td>
-              <td><strong>{{ money(row.landed10g) }}</strong></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <!-- Current rates from config -->
-      <p class="calc-rates">
-        Current rates: import duty {{ config?.tax?.gold_duty_percent ?? '-' }}% on
-        gold and {{ config?.tax?.silver_duty_percent ?? '-' }}% on silver, with
-        {{ config?.tax?.gst_percent ?? '-' }}% GST charged on the duty-paid value.
-        Making charges, dealer premiums and local premiums are not included. The
-        rates above are the ones in force for this reading and can change.
-      </p>
-
-      <!-- Controls: unit and weight from shared prefs -->
-      <fieldset class="calc-controls">
-        <legend>Your calculation</legend>
-        <div class="calc-controls-row">
-          <SegmentedControl
-            :model-value="sharedUnit"
-            :options="unitOptions"
-            label="Unit"
-            name="calc-unit"
-            @update:model-value="setSharedUnit"
-          />
-        </div>
-        <div class="calc-controls-row">
-          <QuantityField
-            :model-value="sharedWeight"
-            :presets="[1, 10, 100]"
-            label="Weight"
-            suffix="g"
-            @update:model-value="setSharedWeight"
-          />
-        </div>
-      </fieldset>
-
-      <!-- Worked result for the selected unit and weight -->
-      <div v-if="karatTableRows.length && hasFx" class="calc-result">
-        <h3 class="calc-result-title">Your result</h3>
-        <p v-for="row in karatTableRows" :key="row.karat" class="calc-result-row">
-          <strong>{{ row.karat }}</strong>:
-          {{ money(perUnit(row.perGram)) }} per {{ sharedUnit === 'g10' ? '10 g' : 'g' }} before tax,
-          <strong>{{ money(weightLanded(row.landed10g)) }}</strong> landed for {{ sharedWeight }} g.
-        </p>
-      </div>
-    </section>
-  </details>
-</template>
-
-<style scoped>
-.calc-details {
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--panel);
-  box-shadow: 0 1px 2px rgba(36, 35, 31, .04), 0 6px 20px rgba(36, 35, 31, .05);
-}
-
-.calc-details summary {
-  min-height: 44px;
-  padding: 12px 18px;
-  cursor: pointer;
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.calc-section {
-  padding: 18px 20px 20px;
-  color: var(--ink-2);
-  font-size: 12px;
-  line-height: 1.7;
-}
-
-.calc-intro { margin: 0 0 10px; color: var(--ink-2); }
-.calc-constant { color: var(--gold); font-weight: 700; margin: 0 0 12px; }
-
-.calc-steps {
-  margin: 0 0 14px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg);
-}
-
-.calc-step { margin: 0 0 8px; }
-.calc-step:last-child { margin: 0; }
-
-.calc-karat-table {
-  margin: 0 0 12px;
-  padding: 0;
-}
-
-.calc-table-title {
-  margin: 0 0 6px;
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
-.calc-table {
-  width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  border-collapse: collapse;
-}
-
-.calc-table th,
-.calc-table td {
-  padding: 7px 10px;
-  text-align: right;
-  border-bottom: 1px solid var(--line);
-  font-size: 12px;
-}
-
-.calc-table th {
-  color: var(--ink-2);
-  font-weight: 700;
-  text-align: right;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.calc-table th:first-child,
-.calc-table td:first-child {
-  text-align: left;
-}
-
-.calc-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.calc-table strong {
-  color: var(--ink);
-  font-weight: 700;
-}
-
-.calc-rates { margin: 0 0 12px; }
-
-.calc-controls {
-  margin: 0 0 12px;
-  padding: 0;
-  border: 0;
-}
-
-.calc-controls legend {
-  padding: 0;
-  font-weight: 700;
-  color: var(--ink);
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
-.calc-controls-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 0 0 8px;
-}
-
-.calc-controls-row:last-child { margin: 0; }
-
-.calc-result {
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg);
-  margin: 0;
-}
-
-.calc-result-title {
-  margin: 0 0 6px;
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
-.calc-result-row {
-  margin: 0 0 4px;
-}
-
-.calc-result-row:last-child { margin: 0; }
-</style>
+<script setup>
+import { computed, nextTick, ref } from 'vue'
+
+import SegmentedControl from './SegmentedControl.vue'
+import { KARAT_FACTORS } from '../utils/quoteConvert.js'
+import { effectiveTaxRate } from '../utils/spotEstimate.js'
+import { money } from '../utils/format.js'
+import { PRESETS, UNITS, snapQuantity, unitByValue, validateQuantity } from '../utils/units.js'
+
+// The calculator uses the same quote and configured rates as production. It is
+// not a second pricing engine: spot comes from the snapshot, purity from the
+// karat table, and duty/GST from /api/config.
+const props = defineProps({
+  gold: { type: Object, default: null },
+  silver: { type: Object, default: null },
+  config: { type: Object, default: null },
+})
+
+const detailsEl = ref(null)
+const inputEl = ref(null)
+
+const metal = ref('gold')
+const purity = ref('24K')
+const unitValue = ref('g')
+const quantity = ref(10)
+const draft = ref('10')
+const error = ref('')
+
+const selection = computed(() => `${metal.value}-${purity.value}`)
+
+const purityOptions = [
+  { value: 'gold-24K', label: '24K', ariaLabel: 'Gold 24K' },
+  { value: 'gold-22K', label: '22K', ariaLabel: 'Gold 22K' },
+  { value: 'gold-18K', label: '18K', ariaLabel: 'Gold 18K' },
+  { value: 'silver-999', label: '999', ariaLabel: 'Silver 999' },
+]
+
+function onPurityChange(value) {
+  const [nextMetal, nextPurity] = value.split('-')
+  metal.value = nextMetal
+  purity.value = nextPurity
+}
+
+const unit = computed(() => unitByValue(unitValue.value))
+const quote = computed(() => (metal.value === 'gold' ? props.gold : props.silver))
+
+const purityFactor = computed(() =>
+  metal.value === 'gold' ? (KARAT_FACTORS[purity.value] ?? 1) : 1,
+)
+const purityLabel = computed(() =>
+  metal.value === 'gold'
+    ? `${purity.value} ×${purityFactor.value.toFixed(3)}`
+    : 'Silver 999 ×1.000',
+)
+
+// Duty and GST come from the configured rates. A reading captured before those
+// were exposed falls back to its own effective levy, shown as one combined rate.
+const rates = computed(() => {
+  const tax = props.config?.tax
+  const dutyKey = metal.value === 'gold' ? 'gold_duty_percent' : 'silver_duty_percent'
+  const duty = Number(tax?.[dutyKey])
+  const gst = Number(tax?.gst_percent)
+  if (tax?.[dutyKey] != null && tax?.gst_percent != null && Number.isFinite(duty) && Number.isFinite(gst)) {
+    return { duty, gst, combined: false }
+  }
+  const fallback = props.config?.effective_tax_percent?.[metal.value] ?? null
+  return { duty: effectiveTaxRate(quote.value, fallback) * 100, gst: 0, combined: true }
+})
+
+const grams = computed(() => quantity.value * unit.value.grams)
+
+const basePerGram = computed(() => {
+  const number = Number(quote.value?.inr_per_gram)
+  return Number.isFinite(number) && number > 0 ? number : null
+})
+
+const atPurity = computed(() =>
+  basePerGram.value === null ? null : basePerGram.value * purityFactor.value,
+)
+const spotValue = computed(() => (atPurity.value === null ? null : atPurity.value * grams.value))
+const dutyValue = computed(() =>
+  spotValue.value === null ? null : (spotValue.value * rates.value.duty) / 100,
+)
+const gstValue = computed(() =>
+  spotValue.value === null
+    ? null
+    : ((spotValue.value + dutyValue.value) * rates.value.gst) / 100,
+)
+const landedValue = computed(() =>
+  spotValue.value === null ? null : spotValue.value + dutyValue.value + gstValue.value,
+)
+
+const hasResult = computed(() => error.value === '' && basePerGram.value !== null && quantity.value > 0)
+
+const gramsLabel = computed(() =>
+  grams.value.toLocaleString('en-IN', { maximumFractionDigits: 4 }),
+)
+
+function applyDraft() {
+  const result = validateQuantity(draft.value, unit.value)
+  error.value = result.error
+  // The slider works in whole steps; a typed value snaps to the same grid so
+  // both controls describe the same physical quantity.
+  if (result.value !== null) quantity.value = snapQuantity(result.value, unit.value)
+}
+
+function onInput(event) {
+  draft.value = event.target.value
+  applyDraft()
+}
+
+function onSlider(event) {
+  const value = Number(event.target.value)
+  quantity.value = value
+  draft.value = String(value)
+  error.value = ''
+}
+
+function onUnitChange(value) {
+  unitValue.value = value
+  const nextUnit = unitByValue(value)
+  if (quantity.value > nextUnit.max) quantity.value = nextUnit.max
+  draft.value = String(quantity.value)
+  applyDraft()
+}
+
+function applyPreset(preset) {
+  unitValue.value = preset.unit
+  quantity.value = preset.quantity
+  draft.value = String(preset.quantity)
+  error.value = ''
+}
+
+function isPresetActive(preset) {
+  return preset.unit === unitValue.value && preset.quantity === quantity.value
+}
+
+// Used by the quote cards: open the disclosure, preset the metal/purity, move
+// focus to the quantity field and bring the calculator into view (§7.10).
+function openFor(nextMetal, nextPurity) {
+  metal.value = nextMetal
+  purity.value = nextPurity
+  if (detailsEl.value) detailsEl.value.open = true
+  nextTick(() => {
+    inputEl.value?.focus({ preventScroll: true })
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    detailsEl.value?.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' })
+  })
+}
+
+defineExpose({ openFor })
+</script>
+
+<template>
+  <details id="calculation" ref="detailsEl" class="calc">
+    <summary>How this is calculated</summary>
+
+    <div class="calc-body">
+      <h2 class="calc-title">Weigh &amp; calculate</h2>
+      <p class="calc-lede">
+        Pick a metal and a weight to see the spot value, the import duty, the GST and the
+        estimated landed total.
+      </p>
+
+      <div class="calc-grid">
+        <div class="calc-controls">
+          <SegmentedControl
+            :model-value="selection"
+            :options="purityOptions"
+            label="Metal and purity"
+            name="calc-metal"
+            @update:model-value="onPurityChange"
+          />
+
+          <div class="calc-field">
+            <label class="calc-label" for="calc-unit">Unit</label>
+            <select id="calc-unit" class="calc-select" :value="unitValue" @change="onUnitChange($event.target.value)">
+              <option v-for="option in UNITS" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+          </div>
+
+          <div class="calc-field">
+            <label class="calc-label" for="calc-quantity">Quantity</label>
+            <div class="calc-input-row">
+              <input
+                id="calc-quantity"
+                ref="inputEl"
+                class="calc-input data"
+                :class="{ 'calc-input-invalid': error }"
+                type="number"
+                inputmode="decimal"
+                :min="unit.step"
+                :max="unit.max"
+                :step="unit.step"
+                :value="draft"
+                :aria-invalid="error ? 'true' : undefined"
+                aria-describedby="calc-grams calc-quantity-error"
+                @input="onInput"
+              />
+              <span class="calc-suffix">{{ unit.short }}</span>
+            </div>
+            <p id="calc-grams" class="calc-grams data">= {{ gramsLabel }} g</p>
+            <p v-if="error" id="calc-quantity-error" class="calc-error" role="alert">{{ error }}</p>
+          </div>
+
+          <div class="calc-field">
+            <label class="calc-label" :for="`calc-slider`">Weight slider</label>
+            <input
+              id="calc-slider"
+              class="calc-slider"
+              type="range"
+              :min="unit.step"
+              :max="unit.max"
+              :step="unit.step"
+              :value="quantity"
+              :aria-valuetext="`${quantity} ${unit.label}`"
+              @input="onSlider"
+            />
+          </div>
+
+          <fieldset class="calc-presets">
+            <legend class="calc-label">Common measures</legend>
+            <div class="calc-preset-row">
+              <label v-for="preset in PRESETS" :key="preset.value" class="calc-preset">
+                <input
+                  type="radio"
+                  name="calc-preset"
+                  :value="preset.value"
+                  :checked="isPresetActive(preset)"
+                  @change="applyPreset(preset)"
+                />
+                <span>{{ preset.label }}</span>
+              </label>
+            </div>
+          </fieldset>
+        </div>
+
+        <ol class="calc-steps">
+          <li class="calc-step">
+            <span class="calc-step-label">Spot, pure metal</span>
+            <span class="calc-step-detail">{{ metal === 'gold' ? '24K' : 'Silver 999' }}</span>
+            <span class="calc-step-value data">{{ hasResult ? money(basePerGram, 2) : '–' }} <small>/ g</small></span>
+          </li>
+          <li class="calc-step">
+            <span class="calc-step-label">× purity</span>
+            <span class="calc-step-detail">{{ purityLabel }}</span>
+            <span class="calc-step-value data">{{ hasResult ? money(atPurity, 2) : '–' }} <small>/ g</small></span>
+          </li>
+          <li class="calc-step">
+            <span class="calc-step-label">× weight</span>
+            <span class="calc-step-detail">{{ gramsLabel }} g</span>
+            <span class="calc-step-value data">{{ hasResult ? money(spotValue, 0) : '–' }} <small>spot, ex-GST</small></span>
+          </li>
+          <li class="calc-step">
+            <span class="calc-step-label">+ import duty</span>
+            <span class="calc-step-detail">{{ rates.duty.toFixed(2) }}%</span>
+            <span class="calc-step-value data">{{ hasResult ? money(dutyValue, 0) : '–' }}</span>
+          </li>
+          <li class="calc-step">
+            <span class="calc-step-label">+ GST</span>
+            <span class="calc-step-detail">
+              {{ rates.combined ? 'included in the combined rate' : `${rates.gst.toFixed(2)}% on spot + duty` }}
+            </span>
+            <span class="calc-step-value data">{{ hasResult ? money(gstValue, 0) : '–' }}</span>
+          </li>
+          <li class="calc-step calc-step-total">
+            <span class="calc-step-label">Estimated landed</span>
+            <span class="calc-step-detail">{{ unit.label }} at {{ purityLabel }}</span>
+            <span class="calc-step-value calc-total data" aria-live="polite">{{ hasResult ? money(landedValue, 0) : '–' }}</span>
+          </li>
+        </ol>
+      </div>
+
+      <p class="calc-assumptions">
+        <strong>Assumptions.</strong> International spot is quoted per troy ounce and converted at the
+        current USD/INR rate before it reaches this page. Import duty is charged on the converted
+        spot value and GST is charged on the duty-paid value, so the two build on each other rather
+        than adding up separately. Gold is scaled by its karat purity; silver is shown at 999.
+        Rates in force: import duty {{ rates.duty.toFixed(2) }}%<template v-if="!rates.combined"> and
+        GST {{ rates.gst.toFixed(2) }}%</template>. Making charges, dealer premiums and local
+        premiums are excluded.
+      </p>
+    </div>
+  </details>
+</template>
+
+<style scoped>
+.calc {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--panel-glass);
+  backdrop-filter: blur(8px);
+}
+
+.calc summary {
+  display: flex;
+  align-items: center;
+  min-height: 52px;
+  padding: 12px 18px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  list-style: none;
+}
+
+.calc summary::-webkit-details-marker {
+  display: none;
+}
+
+.calc summary::after {
+  content: '+';
+  margin-left: auto;
+  color: var(--mute);
+  font-family: var(--font-data);
+  font-size: 16px;
+}
+
+.calc[open] summary {
+  border-bottom: 1px solid var(--line);
+}
+
+.calc[open] summary::after {
+  content: '−';
+}
+
+.calc-body {
+  padding: 18px 20px 20px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.calc-title {
+  margin: 0 0 4px;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.calc-lede {
+  max-width: 60ch;
+  margin: 0 0 16px;
+  font-size: 12px;
+}
+
+.calc-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.calc-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.calc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.calc-label {
+  padding: 0;
+  color: var(--mute);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.calc-select {
+  min-height: 44px;
+  max-width: 220px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.calc-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.calc-input {
+  width: 130px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 15px;
+  text-align: right;
+}
+
+.calc-input-invalid {
+  border-color: var(--down);
+}
+
+.calc-suffix {
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.calc-grams {
+  margin: 0;
+  color: var(--mute);
+  font-size: 11px;
+}
+
+.calc-error {
+  margin: 0;
+  color: var(--down);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.calc-slider {
+  width: 100%;
+  max-width: 320px;
+  min-height: 44px;
+  accent-color: var(--gold);
+}
+
+.calc-presets {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.calc-presets legend {
+  margin-bottom: 8px;
+}
+
+.calc-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.calc-preset {
+  position: relative;
+  display: inline-flex;
+}
+
+.calc-preset input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.calc-preset span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.calc-preset input:checked + span {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+
+.calc-preset input:focus-visible + span {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.calc-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.calc-step {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--line);
+}
+
+.calc-step:last-child {
+  border-bottom: 0;
+}
+
+.calc-step-label {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.calc-step-detail {
+  grid-column: 1;
+  color: var(--mute);
+  font-size: 10px;
+}
+
+.calc-step-value {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+  color: var(--ink);
+  font-size: 13px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.calc-step-value small {
+  color: var(--mute);
+  font-family: var(--font-ui);
+  font-size: 10px;
+}
+
+.calc-step-total {
+  background: color-mix(in srgb, var(--gold-soft) 50%, var(--panel));
+}
+
+.calc-total {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.calc-assumptions {
+  margin: 16px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--mute);
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.calc-assumptions strong {
+  color: var(--ink-2);
+}
+
+@media (max-width: 860px) {
+  .calc-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 480px) {
+  .calc-body {
+    padding: 16px 14px 18px;
+  }
+
+  .calc-step {
+    grid-template-columns: 1fr;
+  }
+
+  .calc-step-value {
+    grid-column: 1;
+    grid-row: auto;
+    text-align: left;
+  }
+}
+</style>

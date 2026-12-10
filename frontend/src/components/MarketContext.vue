@@ -1,116 +1,94 @@
 <script setup>
 import { computed } from 'vue'
-import { formatISTTime } from '../utils/time.js'
+import { money } from '../utils/format.js'
 
+// Market context before the quote cards, in INR only (§6). USD prices and the
+// USD/INR rate are backend concerns and never appear here.
 const props = defineProps({
-  usdInr: { type: Number, default: null },
-  goldUsdOz: { type: Number, default: null },
-  silverUsdOz: { type: Number, default: null },
+  gold24k: { type: Number, default: null },
+  gold22k: { type: Number, default: null },
+  silverKg: { type: Number, default: null },
   source: { type: String, default: 'gold-api.com' },
-  capturedAt: { type: String, default: null },
 })
 
-const usdInrLabel = computed(() => {
-  if (props.usdInr == null) return '–'
-  return props.usdInr.toFixed(4)
-})
-
-const goldUsdOzLabel = computed(() => {
-  if (props.goldUsdOz == null) return '–'
-  return '$' + props.goldUsdOz.toLocaleString('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })
-})
-
-const silverUsdOzLabel = computed(() => {
-  if (props.silverUsdOz == null) return '–'
-  return '$' + props.silverUsdOz.toLocaleString('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })
-})
-
-const sourceTime = computed(() => {
-  if (!props.capturedAt) return null
-  return formatISTTime(props.capturedAt)
-})
+const cells = computed(() => [
+  { label: 'Gold 24K · per 10 g', value: money(props.gold24k, 0) },
+  { label: 'Gold 22K · per 10 g', value: money(props.gold22k, 0) },
+  { label: 'Silver 999 · per kg', value: money(props.silverKg, 0) },
+])
 </script>
 
 <template>
-  <section class="market-context" aria-label="Market context">
-    <div class="context-cell">
-      <span class="context-label">USD / INR</span>
-      <span class="context-value">{{ usdInrLabel }}</span>
+  <section class="market-strip" aria-label="Market overview">
+    <div v-for="cell in cells" :key="cell.label" class="market-cell">
+      <span class="market-label">{{ cell.label }}</span>
+      <span class="market-value data">{{ cell.value }}</span>
     </div>
-    <div class="context-cell">
-      <span class="context-label">Gold · USD / oz</span>
-      <span class="context-value">{{ goldUsdOzLabel }}</span>
-    </div>
-    <div class="context-cell">
-      <span class="context-label">Silver · USD / oz</span>
-      <span class="context-value">{{ silverUsdOzLabel }}</span>
-    </div>
-    <div class="context-cell context-source">
-      <span class="context-label">Price source</span>
-      <span class="context-value">{{ source }}</span>
-      <span v-if="sourceTime" class="context-time">{{ sourceTime }} IST</span>
+    <div class="market-cell market-source">
+      <span class="market-label">Price source</span>
+      <span class="market-value market-source-value">{{ source }}</span>
     </div>
   </section>
 </template>
 
 <style scoped>
-.market-context {
+.market-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 1px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--line);
   overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--line);
 }
 
-.context-cell {
+.market-cell {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 12px 14px;
-  background: var(--panel);
+  gap: 5px;
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--panel-glass);
+  backdrop-filter: blur(8px);
 }
 
-.context-label {
+.market-label {
   color: var(--mute);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 650;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  letter-spacing: 0.1em;
 }
 
-.context-value {
+.market-value {
   color: var(--ink);
-  font-size: 16px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
 }
 
-.context-source {
-  align-items: flex-start;
+.market-source {
+  justify-content: center;
 }
 
-.context-time {
-  color: var(--mute);
-  font-size: 11px;
+.market-source-value {
+  overflow: hidden;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (max-width: 900px) {
-  .market-context {
+  .market-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 480px) {
-  .market-context {
-    grid-template-columns: 1fr;
+@media (max-width: 560px) {
+  .market-strip {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

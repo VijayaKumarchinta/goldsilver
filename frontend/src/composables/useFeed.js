@@ -14,10 +14,33 @@ import {
 // through useFeed(); only one poll exists no matter how many callers mount.
 
 const POLL_MS = 60_000
+// The live window keeps the last readings the client actually received. It
+// feeds the card sparklines and the chart's Live range without another request.
+const LIVE_BUFFER = 60
 
 const prices = shallowRef(null)
-const connected = ref(false)
 const error = ref(null)
+const lastSyncAt = ref(null)
+const history = shallowRef([])
+
+function remember(snapshot) {
+  const at = snapshot?.captured_at || new Date().toISOString()
+  const gold = Number(snapshot?.metals?.XAU?.inr_10g)
+  const silver = Number(snapshot?.metals?.XAG?.inr_10g)
+  if (!Number.isFinite(gold) && !Number.isFinite(silver)) return
+  const reading = {
+    at,
+    gold: Number.isFinite(gold) ? gold : null,
+    silver: Number.isFinite(silver) ? silver : null,
+  }
+  const previous = history.value[history.value.length - 1]
+  // The provider refreshes on its own cadence; a poll that returns the same
+  // reading must not add a duplicate point to the live window.
+  history.value =
+    previous && previous.at === at
+      ? [...history.value.slice(0, -1), reading]
+      : [...history.value, reading].slice(-LIVE_BUFFER)
+}
 
 let timer = null
 let inFlight = null
@@ -40,14 +63,16 @@ async function poll() {
       throw new Error(`Price feed failed (${response.status})`)
     }
     const snapshot = normalizeSnapshot(await response.json())
-    if (snapshot) prices.value = snapshot
-    connected.value = true
+    if (snapshot) {
+      prices.value = snapshot
+      remember(snapshot)
+    }
+    lastSyncAt.value = Date.now()
     error.value = null
   } catch (e) {
     // An aborted poll was replaced by a newer one; it says nothing about the
     // connection, so leave the state to that poll.
     if (e?.name === 'AbortError') return
-    connected.value = false
     error.value = friendlyError(e?.message ?? 'Price feed unavailable')
   } finally {
     if (inFlight === controller) inFlight = null
@@ -88,5 +113,5 @@ export function useFeed() {
   if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
     start()
   }
-  return { prices, connected, error, refresh: poll }
+  return { prices, error, lastSyncAt, history, refresh: poll }
 }

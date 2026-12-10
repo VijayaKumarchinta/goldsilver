@@ -8,7 +8,13 @@ const TODAY_MS = 5 * 60 * 1000
 // The dashboard's supporting data. The live snapshot belongs to useFeed(), so
 // this composable never fetches /prices/latest itself.
 export function useDashboard() {
-  const { prices, error: feedError, refresh: refreshFeed } = useFeed()
+  const {
+    prices,
+    error: feedError,
+    lastSyncAt,
+    history: liveHistory,
+    refresh: refreshFeed,
+  } = useFeed()
 
   const purity = shallowRef(null)
   const today = shallowRef(null)
@@ -88,6 +94,9 @@ export function useDashboard() {
     marketOpen,
     loading,
     error,
+    feedError,
+    lastSyncAt,
+    liveHistory,
     retryLoad,
   }
 }
