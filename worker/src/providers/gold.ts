@@ -59,18 +59,23 @@ async function getJson(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
+    console.log("gold_api_fetch_starting", { url });
     response = await fetcher(url, {
       headers: { Accept: "application/json" },
       signal: controller.signal,
     });
+    console.log("gold_api_fetch_response", { status: response.status, ok: response.ok });
   } catch (error) {
     const name = (error as Error).name;
+    console.error("gold_api_fetch_error", { url, error: name });
     throw new Error(name === "AbortError" ? `gold_api_timeout` : `gold_api_network: ${name}`);
   } finally {
     clearTimeout(timer);
   }
 
   if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    console.error("gold_api_http_error", { url, status: response.status, body: text.slice(0, 200) });
     throw new Error(`gold_api_http_${response.status}`);
   }
   try {
