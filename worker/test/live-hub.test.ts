@@ -52,8 +52,9 @@ describe("LiveHub broadcast contract", () => {
     const caller = new MockWebSocket();
     const another = new MockWebSocket();
 
-    hub.onConnection(caller as unknown as WebSocket);
-    hub.onConnection(another as unknown as WebSocket);
+    // Simulate connection behavior that happens in fetch()
+    hub.sessions.set(caller as unknown as WebSocket, true);
+    hub.sessions.set(another as unknown as WebSocket, true);
 
     // Create a test snapshot
     const snapshot = createTestSnapshot();
@@ -68,28 +69,35 @@ describe("LiveHub broadcast contract", () => {
 
   it("keeps the latest snapshot for later connectors", () => {
     const hub = new LiveHub(mockDurableObjectState, mockEnv);
-    hub.onConnection(new MockWebSocket() as unknown as WebSocket);
+    const early = new MockWebSocket();
+    hub.sessions.set(early as unknown as WebSocket, true);
 
     const snapshot = createTestSnapshot();
     hub.broadcast(snapshot);
 
+    // Simulate late connector - in fetch(), if this.latest exists, sendTo is called
     const late = new MockWebSocket();
-    hub.onConnection(late as unknown as WebSocket);
+    hub.sessions.set(late as unknown as WebSocket, true);
+    // Manually trigger the sendTo for late connector (simulating what fetch() does)
+    if (hub['latest']) {
+      (hub as unknown as { sendTo: (ws: MockWebSocket, snapshot: LiveSnapshot) => void }).sendTo(late, hub['latest'] as LiveSnapshot);
+    }
 
+    // late connector should receive the cached snapshot
     expect(late.sentMessages).toHaveLength(1);
   });
 
   it("broadcasts nothing when there is no latest snapshot", () => {
     const hub = new LiveHub(mockDurableObjectState, mockEnv);
     const caller = new MockWebSocket();
-    hub.onConnection(caller as unknown as WebSocket);
+    hub.sessions.set(caller as unknown as WebSocket, true);
 
     expect(caller.sentMessages).toHaveLength(0);
   });
 });
 
 describe("LiveHub direct API fetch for live streaming", () => {
-  // Note: This test verifies the LiveHub can fetch fresh data from the API.
+  // Note: This test verifies the LiveHub can send snapshots to WebSocket clients.
   // In real usage, the LiveHub.fetchAndSendLive() method fetches directly
   // from gold-api.com on client connection, bypassing the DB for minimal latency.
   it("sendTo sends serialized snapshot to open WebSocket", () => {

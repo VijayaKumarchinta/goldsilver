@@ -308,6 +308,19 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
   const jsonWithCors = (body: unknown, status = 200) => json(env, body, status, request);
 
   if (request.method === "GET") {
+    // WebSocket live hub: upgrade HTTP connection to Durable Object.
+    // The LiveHub DO owns the socket and sends fresh quotes fetched directly
+    // from gold-api.com, bypassing the stored DB snapshot for minimal latency.
+    if (path === "/api/live" && request.headers.get("Upgrade") === "websocket") {
+      if (!env.LIVE_HUB) {
+        console.error("frontend_live_missing_binding");
+        return new Response("worker misconfigured: LIVE_HUB missing", { status: 503 });
+      }
+      const id = env.LIVE_HUB.idFromName("goldbot");
+      const stub = env.LIVE_HUB.get(id);
+      return stub.fetch(request);
+    }
+
     switch (path) {
       case "/":
       case "/health": {

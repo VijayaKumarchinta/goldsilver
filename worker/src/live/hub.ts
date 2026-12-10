@@ -68,32 +68,37 @@ export class LiveHub {
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("expected websocket", { status: 400 });
     }
-    // acceptWebSocket accepts the HTTP upgrade and returns void; the accepted
-    // client is obtained through the DO session state, not from the return value.
-    this.ctx.acceptWebSocket(request as any as WebSocket, []);
-    // Sessions are managed elsewhere; this stub is type-correct for the
-    // hibernation contract without inventing WebSocket state.
-    return new Response(null, {
-      status: 101,
-      headers: { "Upgrade": "websocket" },
-    });
-  }
+    // Create a WebSocket pair: client (returned to browser) and server (owned by DO).
+    // acceptWebSocket() registers the server end with the Durable Object for hibernation.
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
 
-  onConnection(ws: WebSocket): void {
-    this.sessions.set(ws, true);
-    ws.addEventListener("close", () => this.sessions.delete(ws));
-    ws.addEventListener("error", () => this.sessions.delete(ws));
+    this.ctx.acceptWebSocket(server);
+
+    // Manage sessions on the server side.
+    this.sessions.set(server, true);
+    server.addEventListener("close", () => this.sessions.delete(server));
+    server.addEventListener("error", () => this.sessions.delete(server));
+
     // Send the latest cached snapshot immediately if available,
     // then fetch fresh data from the API for truly live streaming.
     if (this.latest) {
-      this.sendTo(ws, this.latest);
+      this.sendTo(server, this.latest);
     }
-    // Fetch fresh data directly from API for live streaming (no DB delay)
-    this.fetchAndSendLive(ws);
+    this.fetchAndSendLive(server);
+
+    return new Response(null, {
+      status: 101,
+      webSocket: client,
+    });
   }
 
-  onMessage(event: MessageEvent): void {}
-  onClose(closeEvent: CloseEvent): void {}
+  // Durable Object lifecycle methods (required for the class but not used).
+  // Connections are managed in fetch() using the WebSocket Hibernation API.
+  // These stub methods satisfy the DurableObject interface.
+  onConnection(_ws: WebSocket): void {}
+  onMessage(_event: MessageEvent): void {}
+  onClose(_closeEvent: CloseEvent): void {}
   onWake(): void {}
   onHibernate(): void {}
 
@@ -101,6 +106,17 @@ export class LiveHub {
    * This bypasses the stored DB snapshot for minimal latency. */
   private async fetchAndSendLive(ws: WebSocket): Promise<void> {
     try {
+      // Wait for the WebSocket to be fully open before sending
+      await new Promise<void>((resolve) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          resolve();
+        } else {
+          ws.addEventListener("open", resolve, { once: true });
+          ws.addEventListener("error", resolve, { once: true });
+          ws.addEventListener("close", resolve, { once: true });
+        }
+      });
+
       const now = new Date();
       const staleSeconds = Math.max(
         Number(this.env.LIVE_STREAM_STALE_SECONDS ?? LIVE_STREAM_STALE_SECONDS),
@@ -110,7 +126,9 @@ export class LiveHub {
         Number(this.env.LIVE_STREAM_TIMEOUT_MS ?? LIVE_STREAM_TIMEOUT_MS),
         5000
       );
+      console.log("live_fetch_starting", { staleSeconds, timeoutMs });
       const quote = await fetchQuote(fetch, staleSeconds, 300, timeoutMs, now);
+      console.log("live_fetch_success", { gold: quote.metals.XAU.inr_10g });
       const market = marketState(now);
       const rates = taxRates(this.env);
       const snapshot = buildSnapshot(quote, {}, now, {
@@ -121,7 +139,9 @@ export class LiveHub {
       });
       const liveSnapshot: LiveSnapshot = liveSnapshotFromSnapshot(snapshot);
       this.latest = liveSnapshot;
+      console.log("live_sending_snapshot");
       this.sendTo(ws, liveSnapshot);
+      console.log("live_sent_snapshot");
     } catch (error) {
       // If fresh fetch fails, client will use the cached snapshot or retry
       console.error("live_stream_fetch_failed", (error as Error).message);
@@ -142,10 +162,18 @@ export class LiveHub {
   }
 
   private sendTo(ws: WebSocket, snapshot: LiveSnapshot): void {
-    if (ws.readyState !== WebSocket.OPEN) return;
+    if (ws.readyState !== WebSocket.OPEN) {
+      console.warn("sendTo: WebSocket not OPEN, readyState:", ws.readyState);
+      return;
+    }
     const payload = JSON.stringify(snapshot);
     const encoder = new TextEncoder();
-    ws.send(encoder.encode(payload));
+    try {
+      ws.send(encoder.encode(payload));
+      console.log("sendTo: sent", payload.length, "bytes");
+    } catch (error) {
+      console.error("sendTo: send failed", (error as Error).message);
+    }
   }
 }
 
