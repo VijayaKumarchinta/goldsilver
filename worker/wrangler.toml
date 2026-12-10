@@ -7,7 +7,8 @@ workers_dev = true
 # route. Register both in one migration so deploys create the DO namespace.
 [[migrations]]
 # Add LiveHub Durable Object class for WebSocket live streaming.
-new_classes = ["LiveHub"]
+# Free plan requires new_sqlite_classes for Durable Objects.
+new_sqlite_classes = ["LiveHub"]
 tag = "v1"
 
 # Two triggers, both inside the Workers Free allowance of five per account:
