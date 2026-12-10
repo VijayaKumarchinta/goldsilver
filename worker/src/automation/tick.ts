@@ -180,8 +180,10 @@ async function fanOutAlerts(env: Env, snapshot: Snapshot, now: Date): Promise<nu
   const priceTargets = await findTriggeredTargets(env, snapshot);
   if (moves.length === 0 && priceTargets.length === 0) return 0;
 
-  // Alerts need a snapshot id for the ledger. Store one only when something
-  // has actually fired, so a quiet tick writes no extra row.
+  // Alerts need a snapshot id for the ledger, but only when something fires.
+  // A quiet tick writes no alert snapshot, because no job references it.
+  if (moves.length === 0 && priceTargets.length === 0) return 0;
+
   const snapshotId = await saveSnapshot(env, snapshot, "alert");
 
   // One move alert per metal per hour: the hour bucket in the slot key gives

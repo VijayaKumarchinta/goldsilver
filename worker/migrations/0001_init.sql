@@ -127,13 +127,3 @@ CREATE TABLE IF NOT EXISTS telegram_updates (
     update_id INTEGER PRIMARY KEY,
     seen_at   TEXT NOT NULL
 );
-
-CREATE TABLE IF NOT EXISTS ai_generations (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    slot_key   TEXT NOT NULL,
-    purpose    TEXT NOT NULL CHECK (purpose IN ('commentary', 'qa', 'alert')),
-    outcome    TEXT NOT NULL CHECK (outcome IN ('ai_sent', 'ai_fallback')),
-    reason     TEXT,
-    latency_ms INTEGER,
-    created_at TEXT NOT NULL
-);

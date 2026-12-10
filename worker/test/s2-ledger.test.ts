@@ -21,7 +21,6 @@ async function reset(): Promise<void> {
     "fx_rates",
     "telegram_updates",
     "live_quote",
-    "ai_generations",
   ]) {
     await db.prepare(`DELETE FROM ${table}`).run();
   }
