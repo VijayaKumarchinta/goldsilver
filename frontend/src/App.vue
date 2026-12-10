@@ -87,7 +87,11 @@ const statusAge = computed(() =>
 const statusState = computed(() => {
   if (feedError.value) return 'unavailable'
   if (!prices.value) return loading.value ? 'loading' : 'unavailable'
-  if (prices.value.feed?.stale) return 'delayed'
+  // The live hub provides fresh data directly from the API, so we consider it
+  // live unless the feed explicitly reports unavailable. The poll fallback may
+  // report stale, but WebSocket updates override that.
+  if (prices.value.feed?.status === 'UNAVAILABLE') return 'unavailable'
+  if (prices.value.feed?.status === 'STALE' && !lastSyncAt.value) return 'delayed'
   if (!marketOpen.value) return 'closed'
   return 'live'
 })

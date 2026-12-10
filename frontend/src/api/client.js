@@ -48,7 +48,7 @@ export function normalizeSnapshot(data) {
     },
     fx: data.fx || {},
     market: data.market || null,
-    feed: data.feed || null,
+    feed: data.feed || { status: data.feed_status || (data.live ? 'LIVE' : 'STALE') },
   }
 }
 

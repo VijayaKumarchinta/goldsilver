@@ -6,12 +6,10 @@ import {
   normalizeSnapshot,
 } from '../api/client.js'
 
-// Cloudflare Workers cannot host a Socket.IO server, and the price source only
-// refreshes every 30 seconds, so the dashboard polls the REST endpoint once a
-// minute instead.
-//
-// This module owns the latest snapshot for the whole app. Components read it
-// through useFeed(); only one poll exists no matter how many callers mount.
+// The dashboard polls the REST endpoint once a minute as a fallback, and also
+// connects to the Worker's WebSocket live hub for real-time updates. The hub
+// fetches fresh quotes directly from gold-api.com on client connection, so the
+// dashboard sees prices without the DB-stored snapshot delay.
 
 const POLL_MS = 60_000
 // The live window keeps the last readings the client actually received. It
@@ -22,6 +20,7 @@ const prices = shallowRef(null)
 const error = ref(null)
 const lastSyncAt = ref(null)
 const history = shallowRef([])
+const liveConnection = ref(null)
 
 function remember(snapshot) {
   const at = snapshot?.captured_at || new Date().toISOString()
@@ -46,6 +45,67 @@ let timer = null
 let inFlight = null
 let listening = false
 
+function connectLiveHub() {
+  if (typeof window === 'undefined') return
+  if (liveConnection.value) return
+  
+  // Derive the WebSocket URL from the current page URL.
+  // The API is hosted on Workers at goldbot-api.vijayakumar-chinta15.workers.dev
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const apiHost = 'goldbot-api.vijayakumar-chinta15.workers.dev'
+  const wsUrl = `${protocol}//${apiHost}/api/live`
+  
+  console.log('Connecting to live hub:', wsUrl)
+  
+  try {
+    const ws = new WebSocket(wsUrl)
+    liveConnection.value = ws
+    
+    ws.onopen = () => {
+      console.log('Live hub connected')
+      error.value = null
+    }
+    
+    ws.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data)
+        console.log('Live hub message received:', data.captured_at)
+        // The LiveHub sends LiveSnapshot directly
+        const snapshot = normalizeSnapshot(data)
+        if (snapshot) {
+          prices.value = snapshot
+          remember(snapshot)
+          lastSyncAt.value = Date.now()
+        }
+      } catch (e) {
+        console.error('Live hub message parse error:', e)
+      }
+    }
+    
+    ws.onerror = (error) => {
+      console.error('Live hub connection error:', error)
+    }
+    
+    ws.onclose = () => {
+      console.log('Live hub connection closed')
+      liveConnection.value = null
+      // Reconnect after a delay, but only if the page is visible
+      if (document.visibilityState !== 'hidden') {
+        setTimeout(connectLiveHub, 5000)
+      }
+    }
+  } catch (e) {
+    console.error('Live hub connection failed:', e)
+  }
+}
+
+function disconnectLiveHub() {
+  if (liveConnection.value) {
+    liveConnection.value.close()
+    liveConnection.value = null
+  }
+}
+
 async function poll() {
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
   // One poll at a time, and a newer poll cancels an older one: a slow response
@@ -64,10 +124,13 @@ async function poll() {
     }
     const snapshot = normalizeSnapshot(await response.json())
     if (snapshot) {
-      prices.value = snapshot
-      remember(snapshot)
+      // Only use poll data if WebSocket hasn't provided fresher data recently
+      if (!lastSyncAt.value || Date.now() - lastSyncAt.value > POLL_MS) {
+        prices.value = snapshot
+        remember(snapshot)
+        lastSyncAt.value = Date.now()
+      }
     }
-    lastSyncAt.value = Date.now()
     error.value = null
   } catch (e) {
     // An aborted poll was replaced by a newer one; it says nothing about the
@@ -81,6 +144,8 @@ async function poll() {
 
 function start() {
   if (timer) return
+  // Connect to live hub first, then start polling as fallback
+  connectLiveHub()
   poll()
   timer = setInterval(poll, POLL_MS)
 }
@@ -89,6 +154,7 @@ function stop() {
   if (!timer) return
   clearInterval(timer)
   timer = null
+  disconnectLiveHub()
 }
 
 // Background tabs do not need a minute-by-minute price. Stopping the timer on
