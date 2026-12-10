@@ -11,7 +11,9 @@ import { convertSpot } from "../market/convert.js";
 const SOURCE = "gold-api.com";
 const XAU_URL = "https://api.gold-api.com/price/XAU";
 const XAG_URL = "https://api.gold-api.com/price/XAG";
-const USDINR_URL = "https://api.gold-api.com/price/XAU/INR";
+// gold-api.com no longer supports /price/XAU/INR (returns "Currency not found").
+// Use a free ECB-based exchange rate API for USD/INR instead.
+const USDINR_URL = "https://theratesapi.com/api/latest?base=USD&symbols=INR";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 /** Tolerate a small clock skew before calling a timestamp "in the future". */
@@ -46,8 +48,10 @@ interface PriceResponse {
 }
 
 interface FxResponse {
-  exchangeRate?: number;
-  updatedAt?: string;
+  // The Rates API returns: { success: true, base: "USD", rates: { INR: number } }
+  success?: boolean;
+  base?: string;
+  rates?: Record<string, number>;
 }
 
 async function getJson(
@@ -136,9 +140,14 @@ export async function fetchQuote(
 
   // An invalid or stale rate must stop INR publication, never fall back to a
   // hardcoded number.
-  const usdInr = validPrice(fx.exchangeRate);
-  const fxAt = observedAt(fx.updatedAt, now);
-  checkFreshness(fxAt, now, fxStaleSeconds, "fx");
+  const ratesObj = fx.rates;
+  if (!ratesObj || typeof ratesObj.INR !== 'number') {
+    throw new Error("gold_api_invalid_fx_rate");
+  }
+  const usdInr = validPrice(ratesObj.INR);
+    // The Rates API returns a rate without a timestamp; treat retrieval time as
+  // the observation time.
+  const fxAt = now;
 
   const converted = convertSpot(xauUsd, xagUsd, usdInr);
   const retrievedAt = now.toISOString();

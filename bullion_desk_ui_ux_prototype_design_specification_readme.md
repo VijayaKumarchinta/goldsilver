@@ -15,7 +15,7 @@
 ## Document Status and Changelog
 
 | Version | Date | Change | Author |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | v1 | — | Initial specification | — |
 | v2 | — | Live redesign: live-only state, INR-only, motion, fonts, glow/grid, cards, chart, calculator, motion safety | — |
 | v2.1 | — | Reconciled v2 overrides with body text; added live-data contract, calculator precision rules, accessibility mechanics; rewrote acceptance checklist; added dark focus/muted tokens | — |
@@ -25,7 +25,7 @@
 The following v2 decisions override earlier v1 text. Where a section conflicts with this table, this table wins.
 
 | # | v2 decision | Supersedes |
-|---|---|---|
+| --- | --- | --- |
 | 1 | Live state only; demo state switching removed from the preview (production still handles Delayed/Closed/Unavailable/Loading) | §5.2, §17 demo requirements |
 | 2 | INR only — no USD prices or USD/INR rate anywhere in the UI | §6.2 framing |
 | 3 | Live motion: WebSocket refresh, flash on change, "Live · Xs ago" pill, ticker | — |
@@ -68,6 +68,7 @@ The following v2 decisions override earlier v1 text. Where a section conflicts w
 25. [Prototype Acceptance Checklist (v2.1)](#25-prototype-acceptance-checklist-v21)
 26. [Final Design Recommendation](#26-final-design-recommendation)
 27. [Implementation Handoff Instruction](#27-implementation-handoff-instruction)
+
 - [Summary of v2.1 Changes](#summary-of-v21-changes)
 
 ---
@@ -163,7 +164,7 @@ Used for dark mode, numerical alignment, market movement, and historical present
 ### 2.4 Overall Visual Balance
 
 | Direction | Contribution | Responsibility |
-|---|---|---|
+| --- | --- | --- |
 | Bullion Journal (A) | 50% | Brand identity and visual tone |
 | Fintech Atlas (C) | 30% | Information architecture and components |
 | Market Terminal (B) | 20% | Analytical precision and dark theme |
@@ -230,7 +231,7 @@ Compact square mark with a simple bullion/coin visual, muted gold on warm neutra
 The pill carries feed state and last-update timestamp. It is the **only** home for this information. Exact text formats:
 
 | State | Pill text | Visual |
-|---|---|---|
+| --- | --- | --- |
 | Live | `● Live · 3 s ago` | Pulsing dot (motion-safe variant in §23.1), positive token |
 | Delayed | `● Delayed · 2 m ago` | Static dot, warning-adjacent treatment using text + icon (not colour alone) |
 | Closed | `● Closed · updated 18:04 IST` | Static ring icon, muted ink |
@@ -255,7 +256,7 @@ Show INR pricing context before the user reads the quote cards.
 ### 6.2 Required Fields (INR Only)
 
 | Field | Display |
-|---|---|
+| --- | --- |
 | Gold 24K · per 10 g | INR spot, converted by the backend |
 | Gold 22K · per 10 g | INR spot, converted by the backend |
 | Silver 999 · per kg | INR spot, converted by the backend |
@@ -345,7 +346,7 @@ Landed value may be prominent, but it must never be labelled or visually framed 
 
 ### 7.7 Price Breakdown — Moved
 
-The three-row breakdown (`Spot ex-GST` / `Duty + GST` / `Estimated landed`) lives **only** in the weight calculator (§10.2). Cards show only the estimated landed *value*, not the breakdown.
+The three-row breakdown (`Spot ex-GST` / `Duty + GST` / `Estimated landed`) lives **only** in the weight calculator (§10.2). Cards show only the estimated landed _value_, not the breakdown.
 
 ### 7.8 Today's Range
 
@@ -385,7 +386,7 @@ Concise note clarifying the estimate and its basis, linking to the calculation d
 A segmented control selects the one series shown. Each option carries a swatch so it doubles as the legend. No `"All metals"` overlay.
 
 | Option | Series | Unit | Line style | Swatch — light | Swatch — dark |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | 24K | Gold 24K (99.9%) | ₹ / 10 g | Solid, gold | `#7A5200` | `#E3B445` |
 | 22K | Gold 22K (91.6%) | ₹ / 10 g | Dashed, light gold | `#A67C1A` | `#F0CC70` |
 | 18K | Gold 18K (75%) | ₹ / 10 g | Dotted, bronze | `#8A6B33` | `#C9A46A` |
@@ -483,7 +484,7 @@ Interactive calculator using the same existing calculation functions as producti
 #### Controls
 
 | Control | Behaviour |
-|---|---|
+| --- | --- |
 | Metal / purity | Gold 24K (99.9%), 22K (91.6%), 18K (75%), Silver 999 |
 | Unit | gram, 10 grams, tola, sovereign (pavan), troy ounce, kg |
 | Quantity field | Number in the chosen unit, suffix shown |
@@ -493,7 +494,7 @@ Interactive calculator using the same existing calculation functions as producti
 #### Slider Ranges (v2.1)
 
 | Unit | Slider range | Step |
-|---|---|---|
+| --- | --- | --- |
 | gram | `0.1 – 1000` | `0.1` |
 | 10 grams | `0.1 – 100` | `0.1` |
 | tola | `0.1 – 100` | `0.1` |
@@ -506,7 +507,7 @@ Ranges are chosen so each unit's slider has useful resolution at the low end. Th
 #### Common Indian Measures
 
 | Unit | Grams |
-|---|---|
+| --- | --- |
 | 1 gram | `1 g` |
 | 10 grams | `10 g` |
 | 1 sovereign/pavan | `8 g` (standard) |
@@ -559,7 +560,7 @@ Semantic CSS variables; the same components work in both themes.
 ### 11.1 Light Theme — Warm Ivory
 
 | Token | Colour | Usage |
-|---|---|---|
+| --- | --- | --- |
 | Canvas | `#F7F5F0` | Page background |
 | Panel | `#FFFEFA` | Cards and panels |
 | Primary ink | `#24231F` | Main text |
@@ -574,7 +575,7 @@ Semantic CSS variables; the same components work in both themes.
 ### 11.2 Dark Theme — Warm Charcoal
 
 | Token | Colour | Usage |
-|---|---|---|
+| --- | --- | --- |
 | Canvas | `#0E0C09` | Page background |
 | Panel | `#17140F` | Cards and panels |
 | Primary ink | `#F1EEE7` | Main text |
@@ -603,7 +604,7 @@ Semantic CSS variables; the same components work in both themes.
 ### 12.1 Font Roles (v2 Override)
 
 | Role | Typeface | Treatment |
-|---|---|---|
+| --- | --- | --- |
 | Brand / page heading | Instrument Serif | Editorial |
 | Gold / silver titles | Instrument Serif | ~18 px, weight 600 |
 | Main price | Geist | 34–46 px, tabular |
@@ -637,7 +638,7 @@ Fonts loaded via Google Fonts with `<link rel="preconnect">` to `fonts.googleapi
 ## 13. Layout and Spacing System
 
 | Property | Specification |
-|---|---|
+| --- | --- |
 | Maximum content width | `1,180 px` |
 | Desktop page gutters | `24 px` |
 | Mobile page gutters | `16 px` |
@@ -661,7 +662,7 @@ Prefer whitespace, typography, and thin borders over shadows or nested cards. Fr
 Same information architecture adapts to screen size. No separate mobile experience.
 
 | Viewport | Behaviour |
-|---|---|
+| --- | --- |
 | `≥ 1440 px` | Two cards side by side; four-column market strip |
 | `900–1180 px` | Narrower cards; market strip `2 × 2` |
 | `760–899 px` | Cards stack; chart full width |
@@ -688,7 +689,7 @@ Single-column; price before controls; controls wrap; unit labels visible; prices
 Reuse the current Vue architecture; refine existing components.
 
 | Component | Responsibility |
-|---|---|
+| --- | --- |
 | `HeaderBar.vue` | Brand, status pill, theme switch |
 | `MarketContext.vue` | INR prices, source |
 | `QuoteCard.vue` | Shared gold/silver quote presentation |
@@ -726,7 +727,7 @@ App.vue
 ### 15.2 Composables
 
 | Composable | Responsibility |
-|---|---|
+| --- | --- |
 | `useDashboard.js` | Existing dashboard data orchestration |
 | `useFeed.js` | Existing price-feed lifecycle |
 | `useChart.js` | History data and range handling |
@@ -741,7 +742,7 @@ App.vue
 ## 16. Interaction Specification
 
 | Interaction | Expected behaviour |
-|---|---|
+| --- | --- |
 | Theme switch | Switches complete light/dark token sets; persists |
 | Gold purity | Updates prototype display using isolated demo model |
 | Shared unit toggle | Changes `per gram` / `per 10 g` across both cards |
@@ -759,7 +760,7 @@ App.vue
 Inline messages near the control:
 
 | Input | Message |
-|---|---|
+| --- | --- |
 | Empty | `Enter a weight greater than 0.` |
 | Zero | `Enter a weight greater than 0.` |
 | Negative | `Enter a weight greater than 0.` |
@@ -778,7 +779,7 @@ Demonstration values live in `frontend/src/prototype/` fixtures, marked illustra
 ## 17. Required UI States
 
 | State | Presentation |
-|---|---|
+| --- | --- |
 | Live | Normal quote and `"Live · Xs ago"` pill |
 | Delayed | Pill shows `"Delayed · Xm ago"` + icon |
 | Closed | Pill shows `"Closed · updated HH:MM IST"` |
@@ -800,7 +801,7 @@ Status indicators always include text.
 Engineering-critical behaviour for the live experience.
 
 | Topic | Rule |
-|---|---|
+| --- | --- |
 | Transport | Existing WebSocket feed (no new polling) |
 | Cadence | Server push; typical interval few seconds. UI does not poll. |
 | `"Xs ago"` source | Time since last message received, updated at `1 s` granularity |
@@ -819,7 +820,7 @@ Engineering-critical behaviour for the live experience.
 Each control and value appears in exactly one place. Promoted from v1 §7.10.
 
 | Item | Single home |
-|---|---|
+| --- | --- |
 | Feed state + last update | Header status pill only |
 | Timestamp | Header pill only |
 | Unit (`per g` / `per 10 g`) | One shared toggle above the quote cards |
@@ -888,7 +889,7 @@ Use a separate prototype branch or isolated route. Do not replace the deployed p
 Concentrate changes in the frontend; verify paths against the current repo before implementing.
 
 | Area | Action |
-|---|---|
+| --- | --- |
 | `frontend/src/style.css` | Tokens, typography, layout, responsive |
 | `frontend/src/App.vue` | Compose the proposed dashboard |
 | `frontend/src/components/` | Reuse and refine existing |
@@ -907,7 +908,7 @@ Do not create duplicate files where equivalents exist.
 Fixtures live in `frontend/src/prototype/` and mirror the production API response shape exactly. They are gated behind a build flag or an isolated prototype route so they cannot reach production.
 
 | File | Content |
-|---|---|
+| --- | --- |
 | `fixtures/quotes.js` | Illustrative INR spot, movement, sparkline, range |
 | `fixtures/history.js` | `1D` / `7D` / `30D` series for each metal/purity |
 | `fixtures/feed.js` | Simulated live push stream for the preview (Live only) |
@@ -920,7 +921,7 @@ A prototype fixture must never be imported by a production code path. Add an ESL
 ## 23. Performance and Accessibility Requirements
 
 | Area | Acceptance |
-|---|---|
+| --- | --- |
 | Initial rendering | Main price cards visible without scrolling at `390 × 844` |
 | JavaScript | Preserve existing initial bundle budget (`~40 kB` gzip) |
 | CSS | Target `≤ 5 kB` gzip |
