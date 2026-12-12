@@ -14,6 +14,18 @@ export function unitByValue(value) {
   return UNITS.find((unit) => unit.value === value) || UNITS[0]
 }
 
+// Unit labels are display strings ("gram", "10 grams"), so anything spoken or
+// written in a sentence needs a plural-aware form: "1000 gram" is wrong.
+export function spokenUnit(count, unit) {
+  const label = unit.label
+  if (label === '10 grams') return `${count} × 10 grams`
+  if (label === 'gram') return `${count} ${count === 1 ? 'gram' : 'grams'}`
+  if (label === 'tola') return `${count} ${count === 1 ? 'tola' : 'tolas'}`
+  if (label === 'sovereign') return `${count} ${count === 1 ? 'sovereign' : 'sovereigns'}`
+  if (label === 'troy ounce') return `${count} ${count === 1 ? 'troy ounce' : 'troy ounces'}`
+  return `${count} ${label}`
+}
+
 // One-tap measures. A preset switches the unit to match its own measure rather
 // than converting into the current one (§10.2).
 export const PRESETS = [
@@ -37,7 +49,7 @@ export function validateQuantity(raw, unit) {
   if (!Number.isFinite(value)) return { value: null, error: 'Enter a number.' }
   if (value <= 0) return { value: null, error: 'Enter a weight greater than 0.' }
   if (value > unit.max) {
-    return { value: null, error: `Maximum for this unit is ${unit.max} ${unit.label}.` }
+    return { value: null, error: `Maximum for this unit is ${spokenUnit(unit.max, unit)}.` }
   }
   return { value, error: '' }
 }

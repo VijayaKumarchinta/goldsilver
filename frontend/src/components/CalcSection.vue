@@ -5,7 +5,7 @@ import SegmentedControl from './SegmentedControl.vue'
 import { KARAT_FACTORS } from '../utils/quoteConvert.js'
 import { effectiveTaxRate } from '../utils/spotEstimate.js'
 import { money } from '../utils/format.js'
-import { PRESETS, UNITS, snapQuantity, unitByValue, validateQuantity } from '../utils/units.js'
+import { PRESETS, UNITS, snapQuantity, spokenUnit, unitByValue, validateQuantity } from '../utils/units.js'
 
 // The calculator uses the same quote and configured rates as production. It is
 // not a second pricing engine: spot comes from the snapshot, purity from the
@@ -97,18 +97,9 @@ const gramsLabel = computed(() =>
   grams.value.toLocaleString('en-IN', { maximumFractionDigits: 4 }),
 )
 
-// The unit labels are display strings ("gram", "10 grams"), so the slider's
-// spoken value is built here: "10 gram" is not what a screen reader should say.
-const sliderValueText = computed(() => {
-  const count = quantity.value
-  const label = unit.value.label
-  if (label === '10 grams') return `${count} × 10 grams`
-  if (label === 'gram') return `${count} ${count === 1 ? 'gram' : 'grams'}`
-  if (label === 'tola') return `${count} ${count === 1 ? 'tola' : 'tolas'}`
-  if (label === 'sovereign') return `${count} ${count === 1 ? 'sovereign' : 'sovereigns'}`
-  if (label === 'troy ounce') return `${count} ${count === 1 ? 'troy ounce' : 'troy ounces'}`
-  return `${count} ${label}`
-})
+// "10 gram" is not what a screen reader should say, so the slider speaks the
+// plural-aware form shared with the validation messages.
+const sliderValueText = computed(() => spokenUnit(quantity.value, unit.value))
 
 // The visible total follows every slider step, so a live region on it would
 // speak each step of a drag. Announce once the value has settled instead; the

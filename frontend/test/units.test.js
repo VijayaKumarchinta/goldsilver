@@ -5,6 +5,7 @@ import {
   PRESETS,
   UNITS,
   snapQuantity,
+  spokenUnit,
   unitByValue,
   validateQuantity,
 } from '../src/utils/units.js'
@@ -43,8 +44,19 @@ test('a quantity above the unit maximum names the limit and unit', () => {
   )
   assert.equal(
     validateQuantity('1000.1', unitByValue('g')).error,
-    'Maximum for this unit is 1000 gram.',
+    'Maximum for this unit is 1000 grams.',
   )
+})
+
+test('spoken units pluralise instead of repeating the display label', () => {
+  assert.equal(spokenUnit(1, unitByValue('g')), '1 gram')
+  assert.equal(spokenUnit(10, unitByValue('g')), '10 grams')
+  assert.equal(spokenUnit(1000, unitByValue('g')), '1000 grams')
+  assert.equal(spokenUnit(2, unitByValue('g10')), '2 × 10 grams')
+  assert.equal(spokenUnit(1, unitByValue('tola')), '1 tola')
+  assert.equal(spokenUnit(3, unitByValue('tola')), '3 tolas')
+  assert.equal(spokenUnit(2, unitByValue('troy')), '2 troy ounces')
+  assert.equal(spokenUnit(1, unitByValue('kg')), '1 kg')
 })
 
 test('a valid quantity is returned without a message', () => {

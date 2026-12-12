@@ -73,7 +73,7 @@ describe('CalcSection', () => {
     const input = wrapper.find('#calc-quantity')
     input.element.value = '10001'
     await input.trigger('input')
-    expect(wrapper.find('.calc-error').text()).toBe('Maximum for this unit is 1000 gram.')
+    expect(wrapper.find('.calc-error').text()).toBe('Maximum for this unit is 1000 grams.')
     wrapper.unmount()
   })
 
