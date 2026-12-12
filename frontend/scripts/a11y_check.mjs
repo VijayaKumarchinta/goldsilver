@@ -28,6 +28,10 @@ function check(label, ok, detail = '') {
   results.push({ label, ok, detail })
 }
 
+function skip(label, detail = '') {
+  results.push({ label, ok: null, detail })
+}
+
 function findChrome() {
   if (process.env.CHROME_PATH && existsSync(process.env.CHROME_PATH)) return process.env.CHROME_PATH
   const lookup = process.platform === 'win32' ? 'where' : 'which'
@@ -313,15 +317,117 @@ async function main() {
 
     const summary = await priceSummary(browser)
     check(
-      'summary announces the market state with the prices',
-      Boolean(summary && /^(Market (live|closed)|Feed (delayed|unavailable)|Connecting)\. Gold ₹[\d,]+ per 10 grams, Silver ₹[\d,]+ per kilogram\.$/.test(summary)),
+      'price summary is announced once without a ticking age',
+      Boolean(summary && /^Gold ₹[\d,]+ per 10 grams, Silver ₹[\d,]+ per kilogram\.$/.test(summary)),
       summary || 'no summary',
     )
-    check(
-      'summary does not repeat the ticking age',
-      Boolean(summary && !/updated/i.test(summary)),
-      summary || '',
+
+    const stateAnnouncement = await evaluate(
+      `(document.querySelector('[role="status"]')?.textContent || '')
+         .replace(/\\s+/g, ' ').trim()`,
     )
+    check(
+      'status pill announces its state in its own live region',
+      /^(Market (live|closed)|Feed (delayed|unavailable)|Connecting)\.$/.test(stateAnnouncement),
+      stateAnnouncement || 'no role=status region',
+    )
+    check(
+      'status announcement does not tick with the age',
+      Boolean(stateAnnouncement) && !/ago|updated/i.test(stateAnnouncement),
+      stateAnnouncement,
+    )
+
+    // Reduced motion --------------------------------------------------------
+    const navigate = async () => {
+      const navigated = once('Page.loadEventFired')
+      await send('Page.navigate', { url: LIVE_URL + '/' })
+      await navigated
+    }
+    const waitForDashboard = () =>
+      evaluate(
+        `new Promise((resolve) => {
+           const started = Date.now()
+           const timer = setInterval(() => {
+             const pill = document.querySelector('.status-pill')
+             const card = document.querySelector('.quote-card')
+             if (pill && card && /₹\\s?[\\d,]/.test(document.body.innerText)) {
+               clearInterval(timer)
+               resolve(true)
+             } else if (Date.now() - started > 20000) {
+               clearInterval(timer)
+               resolve(false)
+             }
+           }, 200)
+         })`,
+        true,
+      )
+
+    await send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    })
+    await navigate()
+    check('page still renders under reduced motion', await waitForDashboard())
+    const motion = await evaluate(`(() => {
+      const seconds = (value) => Math.max(0, ...String(value || '').split(',').map((part) => {
+        const text = part.trim()
+        const number = parseFloat(text) || 0
+        return text.endsWith('ms') ? number / 1000 : number
+      }))
+      let worst = 0
+      for (const node of document.querySelectorAll('*')) {
+        const style = getComputedStyle(node)
+        worst = Math.max(worst, seconds(style.transitionDuration), seconds(style.animationDuration))
+      }
+      return {
+        emulated: matchMedia('(prefers-reduced-motion: reduce)').matches,
+        worst,
+        scroll: getComputedStyle(document.documentElement).scrollBehavior,
+      }
+    })()`)
+    check('reduced motion is emulated', motion.emulated)
+    check(
+      'reduced motion stops animation and transitions',
+      motion.worst <= 0.001,
+      `longest ${motion.worst}s`,
+    )
+    check(
+      'reduced motion stops smooth scrolling',
+      motion.scroll !== 'smooth',
+      motion.scroll,
+    )
+
+    // High contrast / forced colours ----------------------------------------
+    await send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'forced-colors', value: 'active' }],
+    })
+    await navigate()
+    check('page still renders under forced colours', await waitForDashboard())
+    const contrast = await evaluate(`(() => {
+      const border = (node) => (node ? parseFloat(getComputedStyle(node).borderTopWidth) || 0 : 0)
+      const optedOut = [...document.querySelectorAll('*')].filter(
+        (node) => getComputedStyle(node).forcedColorAdjust === 'none',
+      ).length
+      return {
+        emulated: matchMedia('(forced-colors: active)').matches,
+        pill: border(document.querySelector('.status-pill')),
+        card: border(document.querySelector('.quote-card')),
+        optedOut,
+      }
+    })()`)
+    if (!contrast.emulated) {
+      skip('forced colours are emulated', 'Chrome ignored the forced-colors feature')
+    } else {
+      check(
+        'forced colours keep borders on the status pill and cards',
+        contrast.pill > 0 && contrast.card > 0,
+        `pill ${contrast.pill}px, card ${contrast.card}px`,
+      )
+      check(
+        'nothing opts out of forced colours',
+        contrast.optedOut === 0,
+        `${contrast.optedOut} element(s) with forced-color-adjust: none`,
+      )
+    }
 
     await send('Accessibility.disable').catch(() => {})
   } catch (error) {
@@ -331,14 +437,21 @@ async function main() {
   }
 
   let failed = 0
+  let skipped = 0
   for (const { label, ok, detail } of results) {
-    if (ok) console.log(`PASS: ${label}`)
-    else {
+    if (ok === null) {
+      skipped++
+      console.log(`SKIP: ${label}${detail ? ` (${detail})` : ''}`)
+    } else if (ok) {
+      console.log(`PASS: ${label}`)
+    } else {
       failed++
       console.log(`FAIL: ${label}${detail ? `\n      ${detail}` : ''}`)
     }
   }
-  console.log(`\n${results.length - failed} passed, ${failed} failed (${LIVE_URL})`)
+  console.log(
+    `\n${results.length - failed - skipped} passed, ${failed} failed, ${skipped} skipped (${LIVE_URL})`,
+  )
   process.exit(failed === 0 ? 0 : 1)
 }
 

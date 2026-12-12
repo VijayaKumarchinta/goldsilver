@@ -240,35 +240,26 @@ function openCalculator({ metal, purity: karat }) {
   calcRef.value?.openFor(metal, karat)
 }
 
-// The polite summary carries the market state and the prices, and is rewritten
-// only when one of them changes. The ageing pill updates every second, so
-// echoing its age here would interrupt a screen reader on every tick.
-const STATUS_PHRASE = {
-  live: 'Market live',
-  closed: 'Market closed',
-  delayed: 'Feed delayed',
-  unavailable: 'Feed unavailable',
-  loading: 'Connecting',
-}
+// Prices are announced here; the market state is announced by StatusPill, so
+// a transition is never spoken twice. The summary is rewritten only when a
+// value changes: the age ticks every second and would otherwise turn this
+// polite region into a repeating interruption.
 const statusSummary = ref('')
 let lastSummaryKey = ''
 
 function refreshSummary() {
   if (!prices.value) return
-  const state = statusState.value
-  const key = [state, gold24k.value, silverKg.value].join('|')
+  const key = [gold24k.value, silverKg.value].join('|')
   if (key === lastSummaryKey) return
   lastSummaryKey = key
   const goldText = money(gold24k.value, 0)
   const silverText = money(silverKg.value, 0)
-  statusSummary.value =
-    `${STATUS_PHRASE[state] ?? 'Market status unknown'}. ` +
-    `Gold ${goldText} per 10 grams, Silver ${silverText} per kilogram.`
+  statusSummary.value = `Gold ${goldText} per 10 grams, Silver ${silverText} per kilogram.`
 }
 
 // Covers the first snapshot (even one seeded before mount) and every later
-// price or state change; unchanged values announce nothing.
-watch([prices, statusState], refreshSummary, { immediate: true })
+// price change; unchanged values announce nothing.
+watch(prices, refreshSummary, { immediate: true })
 
 onMounted(() => {
   clock = setInterval(() => {

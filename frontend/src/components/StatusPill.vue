@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { formatAge, formatISTTime } from '../utils/time.js'
 
 // The single home for feed state and last update (§4.4, §5.2). Text is always
@@ -27,21 +27,40 @@ const icon = computed(() => {
   if (props.state === 'closed') return '○'
   return null
 })
+
+// The visible text ages every second, so it cannot be a live region. This
+// sentence is written only when the state itself changes, which is the one
+// moment a screen reader user needs to hear.
+const STATE_SENTENCE = {
+  live: 'Market live',
+  closed: 'Market closed',
+  delayed: 'Feed delayed',
+  unavailable: 'Feed unavailable',
+  loading: 'Connecting',
+}
+const stateAnnouncement = ref('')
+watch(
+  () => props.state,
+  (next) => {
+    stateAnnouncement.value = `${STATE_SENTENCE[next] ?? 'Status changed'}.`
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
   <!-- The visible text is the accessible name; aria-label would be ignored on
-       a span with no role. Status changes are announced by the page's live
-       region, so this stays silent for every age tick. -->
+       a span with no role. The live region beside it carries the state only. -->
   <span class="status-pill" :class="state">
     <span v-if="icon" class="status-glyph" aria-hidden="true">{{ icon }}</span>
     <span v-else class="status-dot" aria-hidden="true"></span>
-    <span class="status-text" aria-live="off">{{ text }}</span>
+    <span class="status-text">{{ text }}</span>
     <template v-if="state === 'unavailable'">
       <span class="status-sep" aria-hidden="true">·</span>
       <button v-if="retry" type="button" class="status-retry" @click="retry">Retry</button>
     </template>
   </span>
+  <span class="sr-only" role="status" aria-atomic="true">{{ stateAnnouncement }}</span>
 </template>
 
 <style scoped>
