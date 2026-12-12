@@ -42,7 +42,10 @@ ALLOWED_ORIGIN = "https://goldbot-dashboard-dep.pages.dev"
 # minimum, which is the effective poll rate; the feed is still only "LIVE"
 # while the source quote is this fresh.
 MARKET_DATA_STALE_SECONDS = "180"
-FX_STALE_SECONDS = "300"
+# USD/INR comes from a daily ECB-based reference feed, so a rate from Friday is
+# still the current rate on Saturday and Sunday. Four days covers a long weekend
+# without publishing a rate that is a week old.
+FX_STALE_SECONDS = "345600"
 # A move of this size in 60 minutes alerts alerts_only subscribers.
 ALERT_MOVE_PERCENT = "1"
 # Scheduled price messages per chat per IST day. Price targets are exempt.

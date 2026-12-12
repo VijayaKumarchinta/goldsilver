@@ -12,7 +12,7 @@ export interface Env {
   FEED_STALE_SECONDS?: string;
   /** Feed is LIVE only while the source quote is at most this old. Default 180. */
   MARKET_DATA_STALE_SECONDS?: string;
-  /** USD/INR is usable only while at most this old. Default 300. */
+  /** USD/INR is usable only while at most this old. Default 345600 (4 days), because the source publishes one reference rate per business day. */
   FX_STALE_SECONDS?: string;
   /** Comma-separated New York holiday dates (YYYY-MM-DD), replacing the default list. */
   MARKET_HOLIDAYS?: string;

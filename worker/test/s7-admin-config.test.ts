@@ -42,16 +42,18 @@ async function addSubscriber(chatId: number): Promise<void> {
 
 function stubFeed(now: Date): void {
   const body = (price: number, symbol: string) =>
-    new Response(JSON.stringify({ symbol, price, updatedAt: now.toISOString(), exchangeRate: 92.6 }), {
+    new Response(JSON.stringify({ symbol, price, updatedAt: now.toISOString() }), {
       status: 200,
     });
+  const fxBody = { success: true, base: "USD", rates: { INR: 92.6 } };
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.endsWith("/price/XAU")) return body(3600, "XAU");
     if (url.endsWith("/price/XAG")) return body(43.23, "XAG");
-    if (url.endsWith("/price/XAU/INR")) {
-      return new Response(JSON.stringify({ exchangeRate: 92.6, updatedAt: now.toISOString() }), {
+    if (url.includes("theratesapi.com")) {
+      return new Response(JSON.stringify(fxBody), {
         status: 200,
+        headers: new Headers({ "x-exchange-rate-date": now.toISOString().slice(0, 10) }),
       });
     }
     return new Response("not found", { status: 404 });

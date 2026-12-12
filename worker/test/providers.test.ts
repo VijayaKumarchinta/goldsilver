@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchQuote } from "../src/providers/gold.js";
 
 const now = new Date("2026-12-03T04:02:46Z");
@@ -6,13 +6,15 @@ const updatedAt = "2026-12-03T04:02:46Z";
 
 const xau = { symbol: "XAU", price: 3644.86, updatedAt };
 const xag = { symbol: "XAG", price: 43.23, updatedAt };
-// The Rates API format: { success: true, base: "USD", rates: { INR: number } }
+// The Rates API format: { success: true, base: "USD", rates: { INR: number } }.
+// The exchange day arrives as a bare date in a response header, not in the body.
 const fx = { success: true, base: "USD", rates: { INR: 92.6 } };
+const fxDate = "2026-12-03";
 
 function fakeFetch(
-  overrides: { xau?: object | (() => Response); xag?: object; fx?: object } = {},
+  overrides: { xau?: object | (() => Response); xag?: object; fx?: object; fxHeaders?: Record<string, string | null> } = {},
 ) {
-  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  return vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     const pick = (value: object | (() => Response) | undefined, fallback: object) => {
       if (typeof value === "function") return value();
@@ -21,17 +23,25 @@ function fakeFetch(
     if (url.endsWith("/price/XAU")) return pick(overrides.xau, xau);
     if (url.endsWith("/price/XAG")) return pick(overrides.xag, xag);
     // The Rates API returns { success: true, base: "USD", rates: { INR: number } }
+    // and a bare exchange-rate date, e.g. { date: "2026-12-03", ... }.
     if (url.includes("theratesapi.com")) {
-      const fxData = overrides.fx ?? fx;
-      // Convert old format to new format if needed
-      const newFx = typeof (fxData as any).rates === 'object'
-        ? (fxData as any)
-        : { success: true, base: "USD", rates: { INR: (fxData as any).exchangeRate } };
-      return pick(newFx, { success: true, base: "USD", rates: { INR: 92.6 } });
+      const fxHeaders = overrides.fxHeaders ?? { date: null, "x-exchange-rate-date": fxDate };
+      const headerEntries: Array<[string, string]> = [];
+      for (const [key, value] of Object.entries(fxHeaders)) {
+        if (value !== null) headerEntries.push([key, value]);
+      }
+      return new Response(JSON.stringify(overrides.fx ?? fx), {
+        status: 200,
+        headers: new Headers(headerEntries),
+      });
     }
     return new Response("not found", { status: 404 });
   }) as unknown as typeof fetch;
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("fetchQuote (gold-api.com)", () => {
   it("converts international spot to INR per gram and per 10g", async () => {
@@ -48,6 +58,9 @@ describe("fetchQuote (gold-api.com)", () => {
     expect(quote.fx).toBe(92.6);
     expect(quote.fx_provider).toBe("gold-api.com");
     expect(quote.metals.XAU.source).toBe("gold-api.com");
+    // The exchange date is today, so the rate was observed on retrieval; the
+    // published observation time is capped at now, never in the future.
+    expect(quote.fx_observed_at).toBe("2026-12-03T04:02:46.000Z");
   });
 
   it("keeps source observation and retrieval times separate", async () => {
@@ -55,6 +68,7 @@ describe("fetchQuote (gold-api.com)", () => {
     expect(quote.metals.XAU.updated_at).toBe("2026-12-03T04:02:46.000Z");
     expect(quote.metals.XAU.retrieved_at).toBe("2026-12-03T04:02:46.000Z");
     expect(quote.captured_at).toBe("2026-12-03T04:02:46.000Z");
+    // The FX date is today, so its observation time is the retrieval time.
     expect(quote.fx_observed_at).toBe("2026-12-03T04:02:46.000Z");
   });
 
@@ -88,11 +102,80 @@ describe("fetchQuote (gold-api.com)", () => {
     ).rejects.toThrow(/gold_api_xau_stale_\d+s/);
   });
 
-  // eslint-disable-next-line vitest/expect-expect
-  it.skip("refuses to publish INR values on an unsupported stale rate", () => {
-    // The live Rates API does not emit a timestamp with its response, so a stale
-    // rate cannot be detected without backfilling one; skip until the upstream
-    // returns an updatedAt field or we gate on response headers.
+  it("rejects a 200 FX response whose rate is too old to be live", async () => {
+    await expect(
+      fetchQuote(
+        fakeFetch({
+          fx: { success: true, base: "USD", rates: { INR: 92.6 } },
+          fxHeaders: { date: null, "x-exchange-rate-date": "2026-12-02" },
+        }) as typeof fetch,
+        180,
+        300,
+        10_000,
+        now,
+      ),
+    ).rejects.toThrow(/gold_api_fx_stale_\d+s/);
+  });
+
+  it("refuses to publish INR values on a stale FX rate", async () => {
+    const staleNow = new Date("2026-12-03T04:02:46Z");
+    const staleFxDate = "2026-12-01";
+    const staleFx = { success: true, base: "USD", rates: { INR: 92.6 } };
+    const staleHeaders = { date: null, "x-exchange-rate-date": staleFxDate };
+
+    await expect(
+      fetchQuote(
+        fakeFetch({ fx: staleFx, fxHeaders: staleHeaders }) as typeof fetch,
+        180,
+        300,
+        10_000,
+        staleNow,
+      ),
+    ).rejects.toThrow(/gold_api_fx_stale/);
+  });
+
+  it("uses the exchange-rate date header for the FX observation time", async () => {
+    const exchangeNow = new Date("2026-12-03T04:02:46Z");
+    const fxHeaders = { date: null, "x-exchange-rate-date": "2026-12-03" };
+
+    const quote = await fetchQuote(
+      fakeFetch({ fxHeaders }) as typeof fetch,
+      180,
+      300,
+      10_000,
+      exchangeNow,
+    );
+
+    // Today's exchange date cannot be observed in the future.
+    expect(new Date(quote.fx_observed_at).toISOString()).toBe("2026-12-03T04:02:46.000Z");
+  });
+
+  it("treats a past exchange date as the end of that day, not the start", async () => {
+    const daySeconds = 24 * 60 * 60;
+    const quote = await fetchQuote(
+      fakeFetch({ fxHeaders: { date: null, "x-exchange-rate-date": "2026-12-02" } }) as typeof fetch,
+      180,
+      daySeconds,
+      10_000,
+      now,
+    );
+
+    expect(quote.fx_observed_at).toBe("2026-12-03T00:00:00.000Z");
+  });
+
+  it("uses a recent response date header as the FX observation time", async () => {
+    const now = new Date("2026-12-03T04:02:46Z");
+    const fxHeaders = { date: "Wed, 03 Dec 2026 04:02:00 GMT", "x-exchange-rate-date": null };
+
+    const quote = await fetchQuote(
+      fakeFetch({ fxHeaders }) as typeof fetch,
+      180,
+      300,
+      10_000,
+      now,
+    );
+
+    expect(new Date(quote.fx_observed_at).toISOString()).toBe("2026-12-03T04:02:00.000Z");
   });
 
   it("surfaces an HTTP failure instead of guessing a price", async () => {
@@ -130,5 +213,20 @@ describe("fetchQuote (gold-api.com)", () => {
     failing = false;
     const quote = await fetchQuote(flaky, 180, 300, 10_000, now);
     expect(quote.metals.XAU.inr_per_gram).toBe(10851.33);
+  });
+
+  it("surfaces an FX HTTP failure instead of guessing a rate", async () => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/price/XAU")) return new Response(JSON.stringify(xau), { status: 200 });
+      if (url.endsWith("/price/XAG")) return new Response(JSON.stringify(xag), { status: 200 });
+      if (url.includes("theratesapi.com")) {
+        return new Response("service unavailable", { status: 502 });
+      }
+      return new Response("not found", { status: 404 });
+    });
+    await expect(
+      fetchQuote(fetch, 180, 300, 10_000, now),
+    ).rejects.toThrow("gold_api_http_502");
   });
 });

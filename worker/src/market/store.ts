@@ -53,6 +53,11 @@ export function feedStaleSeconds(env: Env): number {
   return num(env.MARKET_DATA_STALE_SECONDS ?? env.FEED_STALE_SECONDS, 180);
 }
 
+/** USD/INR is a daily reference rate, so its freshness is measured in days. */
+export function fxStaleSeconds(env: Env): number {
+  return num(env.FX_STALE_SECONDS, 345_600);
+}
+
 export function holidaysFor(env: Env): string[] {
   return parseHolidays(env.MARKET_HOLIDAYS);
 }

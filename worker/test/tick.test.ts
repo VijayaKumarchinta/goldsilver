@@ -2,6 +2,8 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { dataTick } from "../src/automation/tick.js";
+import { inrPerGram } from "../src/market/convert.js";
+import { setPaused } from "../src/settings.js";
 import type { Env } from "../src/env.js";
 
 const workerEnv = env as unknown as Env;
@@ -38,21 +40,21 @@ async function addSubscriber(chatId: number, cadence: string, metals = '["gold",
     .run();
 }
 
-function stubFeed(goldUsd: number, silverUsd: number, observedAt: Date) {
+function stubFeed(goldUsd: number, silverUsd: number, observedAt: Date, fx?: number | object) {
+  const fxBody = typeof fx === "number"
+    ? { success: true, base: "USD", rates: { INR: fx } }
+    : fx ?? { success: true, base: "USD", rates: { INR: 92.6 } };
   const body = (price: number, symbol: string) =>
     new Response(
-      JSON.stringify({ symbol, price, updatedAt: observedAt.toISOString(), exchangeRate: 92.6 }),
+      JSON.stringify({ symbol, price, updatedAt: observedAt.toISOString() }),
       { status: 200 },
     );
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.endsWith("/price/XAU")) return body(goldUsd, "XAU");
     if (url.endsWith("/price/XAG")) return body(silverUsd, "XAG");
-    if (url.endsWith("/price/XAU/INR")) {
-      return new Response(
-        JSON.stringify({ exchangeRate: 92.6, updatedAt: observedAt.toISOString() }),
-        { status: 200 },
-      );
+    if (url.includes("theratesapi.com")) {
+      return new Response(JSON.stringify(fxBody), { status: 200 });
     }
     return new Response("not found", { status: 404 });
   });
@@ -114,11 +116,18 @@ describe("scheduled slots", () => {
 
   it("does not send at all while the operator has paused deliveries", async () => {
     await addSubscriber(1, "daily");
-    await db
-      .prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('paused', '1', ?)")
-      .bind(new Date().toISOString())
-      .run();
+    await setPaused(workerEnv, true);
     stubFeed(3644.86, 43.23, new Date(morningSlot.getTime() - 20_000));
+    const result = await dataTick(workerEnv, morningSlot);
+    expect(result.paused).toBe(true);
+    expect(result.queued).toBe(0);
+  });
+
+  it("keeps pause status even when the provider succeeds", async () => {
+    await addSubscriber(1, "daily");
+    await setPaused(workerEnv, true);
+    const now = new Date(morningSlot.getTime() - 20_000);
+    stubFeed(3644.86, 43.23, now);
     const result = await dataTick(workerEnv, morningSlot);
     expect(result.paused).toBe(true);
     expect(result.queued).toBe(0);
@@ -149,12 +158,23 @@ describe("scheduled slots", () => {
     (workerEnv as unknown as { DAILY_MESSAGE_CAP?: string }).DAILY_MESSAGE_CAP = undefined;
   });
 
+  it("paused status survives a failed fetch", async () => {
+    await addSubscriber(1, "daily");
+    await setPaused(workerEnv, true);
+    vi.stubGlobal("fetch", async () => new Response("down", { status: 503 }));
+    const result = await dataTick(workerEnv, morningSlot);
+    expect(result.status).toBe("feed_unavailable");
+    expect(result.paused).toBe(true);
+    expect(result.queued).toBe(0);
+  });
+
   it("keeps the previous quote when the provider fails", async () => {
     await addSubscriber(1, "hourly");
     stubFeed(3644.86, 43.23, new Date(hourlySlot.getTime() - 20_000));
     await dataTick(workerEnv, hourlySlot);
 
     vi.unstubAllGlobals();
+    // A real provider failure must leave the stored quote intact.
     vi.stubGlobal("fetch", async () => new Response("down", { status: 503 }));
     const failed = await dataTick(workerEnv, new Date(hourlySlot.getTime() + 3_600_000));
     expect(failed.status).toBe("feed_unavailable");
@@ -163,14 +183,37 @@ describe("scheduled slots", () => {
       .first<{ gold: number }>();
     expect(live?.gold).toBeCloseTo(3644.86, 2);
   });
+
+  it("records an FX failure as a feed error", async () => {
+    await addSubscriber(1, "hourly");
+    stubFeed(3644.86, 43.23, new Date(hourlySlot.getTime() - 20_000));
+    await dataTick(workerEnv, hourlySlot);
+
+    vi.unstubAllGlobals();
+    // Gold/silver succeed, FX endpoint fails.
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/price/XAU"))
+        return new Response(JSON.stringify({ symbol: "XAU", price: 3644.86, updatedAt: new Date(hourlySlot.getTime() - 20_000).toISOString() }), { status: 200 });
+      if (url.endsWith("/price/XAG"))
+        return new Response(JSON.stringify({ symbol: "XAG", price: 43.23, updatedAt: new Date(hourlySlot.getTime() - 20_000).toISOString() }), { status: 200 });
+      if (url.includes("theratesapi.com"))
+        return new Response("service unavailable", { status: 502 });
+      return new Response("not found", { status: 404 });
+    });
+    const failed = await dataTick(workerEnv, hourlySlot);
+    expect(failed.status).toBe("feed_unavailable");
+    expect(failed.feedError).toContain("gold_api_http_502");
+  });
 });
 
 describe("move alerts", () => {
   it("alerts an alerts_only subscriber when a metal moved 1% in the last hour", async () => {
     await addSubscriber(1, "alerts_only");
     const now = new Date("2026-12-03T12:00:00Z");
-    // Stored reading 60 minutes earlier, 2% below the current quote.
+    // Stored reading 60 minutes earlier, exactly 2% below the current quote.
     const earlier = new Date(now.getTime() - 60 * 60_000);
+    const currentGoldInr = inrPerGram(4000, 92.6);
     await db
       .prepare(
         `INSERT INTO snapshots (id, event_type, captured_at, base_currency, output_currency)
@@ -181,15 +224,53 @@ describe("move alerts", () => {
     await db
       .prepare(
         `INSERT INTO metal_prices (snapshot_id, symbol, usd_per_oz, inr_per_gram, provider, provider_updated_at)
-         VALUES (901, 'XAU', 4000, 9800, 'gold-api.com', ?)`,
+         VALUES (901, 'XAU', 4000, ?, 'gold-api.com', ?)`,
       )
-      .bind(earlier.toISOString())
+      .bind(currentGoldInr / 1.02, earlier.toISOString())
       .run();
 
     stubFeed(4000, 43.23, new Date(now.getTime() - 20_000));
     const result = await dataTick(workerEnv, now);
     expect(result.alerts).toBe(1);
 
+    const job = await db
+      .prepare("SELECT kind, payload FROM jobs ORDER BY id DESC LIMIT 1")
+      .first<{ kind: string; payload: string }>();
+    expect(job?.kind).toBe("alert");
+    expect(JSON.parse(job!.payload).reason).toContain("in the last hour");
+  });
+
+  it("alerts even when only one metal moves 1%", async () => {
+    await addSubscriber(1, "alerts_only");
+    const now = new Date("2026-12-03T12:00:00Z");
+    const earlier = new Date(now.getTime() - 60 * 60_000);
+    await db
+      .prepare(
+        `INSERT INTO snapshots (id, event_type, captured_at, base_currency, output_currency)
+         VALUES (902, 'periodic', ?, 'USD', 'INR')`,
+      )
+      .bind(earlier.toISOString())
+      .run();
+    // Gold's stored reading matches the current quote, so only silver moves.
+    await db
+      .prepare(
+        `INSERT INTO metal_prices (snapshot_id, symbol, usd_per_oz, inr_per_gram, provider, provider_updated_at)
+         VALUES (902, 'XAU', 4000, ?, 'gold-api.com', ?)`,
+      )
+      .bind(inrPerGram(4000, 92.6), earlier.toISOString())
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO metal_prices (snapshot_id, symbol, usd_per_oz, inr_per_gram, provider, provider_updated_at)
+         VALUES (902, 'XAG', 43.23, 128.7, 'gold-api.com', ?)`,
+      )
+      .bind(earlier.toISOString())
+      .run();
+
+    // Silver falls ~7.5%; gold does not move.
+    stubFeed(4000, 40.0, new Date(now.getTime() - 20_000));
+    const result = await dataTick(workerEnv, now);
+    expect(result.alerts).toBe(1);
     const job = await db
       .prepare("SELECT kind, payload FROM jobs ORDER BY id DESC LIMIT 1")
       .first<{ kind: string; payload: string }>();

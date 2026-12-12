@@ -65,7 +65,7 @@ npx wrangler secret put ADMIN_TOKEN
 | Var | Default | Meaning |
 | --- | --- | --- |
 | `MARKET_DATA_STALE_SECONDS` | `180` | a source quote older than this is not live (`FEED_STALE_SECONDS` is a deprecated alias) |
-| `FX_STALE_SECONDS` | `300` | how old the USD/INR rate may be |
+| `FX_STALE_SECONDS` | `345600` | how old the USD/INR rate may be; the source publishes one reference rate per business day, so the default covers a long weekend |
 | `ALERT_MOVE_PERCENT` | `1` | percent move in 60 minutes that alerts |
 | `DAILY_MESSAGE_CAP` | `15` | scheduled messages per chat per IST day |
 | `SWEEP_LIMIT` | `12` | messages per tick; bounds D1 subrequests |

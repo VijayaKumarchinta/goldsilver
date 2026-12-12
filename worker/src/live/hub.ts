@@ -10,14 +10,15 @@
 // on client connection, bypassing the stored DB snapshot to eliminate delay.
 
 import type { Env } from "../env.js";
+import { num } from "../env.js";
 import type { Snapshot, SnapshotMetal } from "../market/snapshot.js";
 import { fetchQuote } from "../providers/gold.js";
-import { marketState } from "../market/calendar.js";
 import { taxRates } from "../market/tax.js";
 import { buildSnapshot } from "../market/snapshot.js";
+import { fxStaleSeconds, holidaysFor } from "../market/store.js";
 
-// Re-export LiveSnapshot so other modules (publish, stub, tests) can import
-// from one place instead of duplicating the interface.
+// LiveSnapshot is the wire shape clients receive. publish and the tests import
+// it from here so the interface has one definition.
 export interface LiveSnapshot {
   captured_at: string;
   base_currency: string;
@@ -56,7 +57,6 @@ const LIVE_STREAM_TIMEOUT_MS = 10_000;
 const LIVE_STREAM_STALE_SECONDS = 60;
 
 export class LiveHub {
-  private sessions = new Map<WebSocket, true>();
   private latest: LiveSnapshot | null = null;
 
   constructor(
@@ -75,17 +75,14 @@ export class LiveHub {
 
     this.ctx.acceptWebSocket(server);
 
-    // Manage sessions on the server side.
-    this.sessions.set(server, true);
-    server.addEventListener("close", () => this.sessions.delete(server));
-    server.addEventListener("error", () => this.sessions.delete(server));
-
     // Send the latest cached snapshot immediately if available,
     // then fetch fresh data from the API for truly live streaming.
     if (this.latest) {
       this.sendTo(server, this.latest);
     }
-    this.fetchAndSendLive(server);
+    // The fresh fetch is deliberately not awaited: the socket is already open
+    // and the snapshot arrives as soon as the provider answers.
+    void this.fetchAndSendLive(server);
 
     return new Response(null, {
       status: 101,
@@ -93,86 +90,57 @@ export class LiveHub {
     });
   }
 
-  // Durable Object lifecycle methods (required for the class but not used).
-  // Connections are managed in fetch() using the WebSocket Hibernation API.
-  // These stub methods satisfy the DurableObject interface.
-  onConnection(_ws: WebSocket): void {}
-  onMessage(_event: MessageEvent): void {}
-  onClose(_closeEvent: CloseEvent): void {}
-  onWake(): void {}
-  onHibernate(): void {}
-
-  /** Fetch fresh quote directly from gold-api.com and send to a specific client.
+  /** Fetch a fresh quote directly from the provider and send it to one client.
    * This bypasses the stored DB snapshot for minimal latency. */
   private async fetchAndSendLive(ws: WebSocket): Promise<void> {
-    try {
-      // Wait for the WebSocket to be fully open before sending
-      await new Promise<void>((resolve) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          resolve();
-        } else {
-          ws.addEventListener("open", resolve, { once: true });
-          ws.addEventListener("error", resolve, { once: true });
-          ws.addEventListener("close", resolve, { once: true });
-        }
-      });
+    if (ws.readyState !== WebSocket.OPEN) return;
 
+    try {
       const now = new Date();
       const staleSeconds = Math.max(
-        Number(this.env.LIVE_STREAM_STALE_SECONDS ?? LIVE_STREAM_STALE_SECONDS),
-        30
+        num(this.env.LIVE_STREAM_STALE_SECONDS, LIVE_STREAM_STALE_SECONDS),
+        30,
       );
       const timeoutMs = Math.max(
-        Number(this.env.LIVE_STREAM_TIMEOUT_MS ?? LIVE_STREAM_TIMEOUT_MS),
-        5000
+        num(this.env.LIVE_STREAM_TIMEOUT_MS, LIVE_STREAM_TIMEOUT_MS),
+        5_000,
       );
-      console.log("live_fetch_starting", { staleSeconds, timeoutMs });
-      const quote = await fetchQuote(fetch, staleSeconds, 300, timeoutMs, now);
-      console.log("live_fetch_success", { gold: quote.metals.XAU.inr_10g });
-      const market = marketState(now);
+      const quote = await fetchQuote(fetch, staleSeconds, fxStaleSeconds(this.env), timeoutMs, now);
       const rates = taxRates(this.env);
       const snapshot = buildSnapshot(quote, {}, now, {
-        holidays: [],
+        // The live snapshot must use the same holiday calendar as the tick, or
+        // it reports the market open on a day the tick knows is closed.
+        holidays: holidaysFor(this.env),
         intervalMinutes: 1,
         feedStatus: "LIVE",
         tax: rates,
       });
-      const liveSnapshot: LiveSnapshot = liveSnapshotFromSnapshot(snapshot);
-      this.latest = liveSnapshot;
-      console.log("live_sending_snapshot");
-      this.sendTo(ws, liveSnapshot);
-      console.log("live_sent_snapshot");
+      this.latest = liveSnapshotFromSnapshot(snapshot);
+      this.sendTo(ws, this.latest);
     } catch (error) {
       // If fresh fetch fails, client will use the cached snapshot or retry
       console.error("live_stream_fetch_failed", (error as Error).message);
     }
   }
 
-  /** Broadcast a snapshot to every session and keep the latest for reconnecting clients. */
-  async broadcast(snapshot: Snapshot): Promise<void> {
-    this.latest = snapshot as unknown as LiveSnapshot;
-    const payload = JSON.stringify(this.latest);
-    const encoder = new TextEncoder();
-    const data = encoder.encode(payload);
-    for (const ws of this.sessions.keys()) {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(data);
-      }
+  /** Broadcast a snapshot to every live client and keep the latest for reconnectors. */
+  async broadcast(snapshot: LiveSnapshot): Promise<void> {
+    this.latest = snapshot;
+    for (const ws of this.ctx.getWebSockets()) {
+      this.sendTo(ws, snapshot);
     }
   }
 
   private sendTo(ws: WebSocket, snapshot: LiveSnapshot): void {
     if (ws.readyState !== WebSocket.OPEN) {
-      console.warn("sendTo: WebSocket not OPEN, readyState:", ws.readyState);
+      console.warn("live_hub_socket_not_open", ws.readyState);
       return;
     }
-    const payload = JSON.stringify(snapshot);
-    const encoder = new TextEncoder();
+    const data = new TextEncoder().encode(JSON.stringify(snapshot));
     try {
-      ws.send(encoder.encode(payload));
-      console.log("sendTo: sent", payload.length, "bytes");
+      ws.send(data);
     } catch (error) {
-      console.error("sendTo: send failed", (error as Error).message);
+      console.error("live_hub_send_failed", (error as Error).message);
     }
   }
 }

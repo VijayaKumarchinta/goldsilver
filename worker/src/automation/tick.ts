@@ -12,7 +12,6 @@
 // primary key is the idempotency check. A five-minute acceptance window makes a
 // skipped cron minute forgiving without ever sending twice.
 
-import { num } from "../env.js";
 import type { Env } from "../env.js";
 import { fetchQuote } from "../providers/gold.js";
 import { marketState, type MarketStatus } from "../market/calendar.js";
@@ -21,6 +20,7 @@ import { findMoveAlerts } from "../market/moves.js";
 import { messageSafe, type Snapshot } from "../market/snapshot.js";
 import {
   feedStaleSeconds,
+  fxStaleSeconds,
   holidaysFor,
   saveLiveQuote,
   saveSnapshot,
@@ -81,7 +81,7 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
     const quote = await fetchQuote(
       fetch,
       feedStaleSeconds(env),
-      num(env.FX_STALE_SECONDS, 300),
+      fxStaleSeconds(env),
       10_000,
       now,
     );
@@ -100,10 +100,24 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
     // dashboard how stale it is. Never overwrite a good reading with nothing.
     result.status = "feed_unavailable";
     result.feedError = (error as Error).message.slice(0, 120);
+    // Paused deliveries are held, not lost: report the pause alongside the
+    // feed failure so the operator can tell the two situations apart.
+    if (await isPaused(env)) result.paused = true;
     return result;
   }
 
-  if (!messageSafe(snapshot)) return result;
+  if (!messageSafe(snapshot)) {
+    // The feed answered but the snapshot cannot be published (a metal or the
+    // FX rate is missing or non-positive). Report it as a feed failure rather
+    // than "ok", so the operator sees the gap. The last good quote is still
+    // stored, so the dashboard keeps showing it.
+    result.status = "feed_unavailable";
+    result.feedError = "incomplete_snapshot";
+    // A paused operator is told about the pause as well, so the two situations
+    // can be told apart.
+    if (await isPaused(env)) result.paused = true;
+    return result;
+  }
 
   const ist = istParts(now);
 
@@ -118,6 +132,8 @@ export async function dataTick(env: Env, now: Date = new Date()): Promise<TickRe
   const paused = await isPaused(env);
   if (paused) {
     result.paused = true;
+    // When paused, skip slot delivery and alerts but keep the snapshot so the
+    // dashboard stays current.
     return result;
   }
 

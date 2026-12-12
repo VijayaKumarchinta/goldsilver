@@ -42,35 +42,52 @@ function remember(snapshot) {
 }
 
 let timer = null
+let reconnectTimer = null
 let inFlight = null
 let listening = false
+// Set while the page is hidden. Closing the socket fires onclose, and without
+// this flag that handler would immediately schedule the reconnect stop() was
+// meant to prevent.
+let stopped = false
+
+/**
+ * The live hub is served by the same Worker as the REST API, so it is derived
+ * from the configured API base instead of a hard-coded host. That keeps dev,
+ * local previews and any custom deployment pointed at one place.
+ */
+export function liveHubUrl() {
+  const base = new URL(apiBase, window.location.href)
+  base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:'
+  base.pathname = base.pathname.replace(/\/+$/, '')
+  return `${base.origin}${base.pathname}/live`
+}
 
 function connectLiveHub() {
-  if (typeof window === 'undefined') return
-  if (liveConnection.value) return
-  
-  // Derive the WebSocket URL from the current page URL.
-  // The API is hosted on Workers at goldbot-api.vijayakumar-chinta15.workers.dev
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const apiHost = 'goldbot-api.vijayakumar-chinta15.workers.dev'
-  const wsUrl = `${protocol}//${apiHost}/api/live`
-  
-  console.log('Connecting to live hub:', wsUrl)
-  
+  if (typeof window === 'undefined' || stopped) return
+  // A closed socket is not a live connection, so it must not block a reconnect.
+  const current = liveConnection.value
+  if (current && current.readyState !== 3) return
+  liveConnection.value = null
+
+  const wsUrl = liveHubUrl()
+
   try {
     const ws = new WebSocket(wsUrl)
     liveConnection.value = ws
-    
+
     ws.onopen = () => {
-      console.log('Live hub connected')
+      // The socket is up, so a pending retry is stale and must not open a
+      // second socket.
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
       error.value = null
     }
-    
+
     ws.onmessage = (event) => {
       try {
         const data = JSON.parse(event.data)
-        console.log('Live hub message received:', data.captured_at)
-        // The LiveHub sends LiveSnapshot directly
         const snapshot = normalizeSnapshot(data)
         if (snapshot) {
           prices.value = snapshot
@@ -81,18 +98,25 @@ function connectLiveHub() {
         console.error('Live hub message parse error:', e)
       }
     }
-    
-    ws.onerror = (error) => {
-      console.error('Live hub connection error:', error)
+
+    ws.onerror = () => {
+      // onclose always follows onerror, so this only logs; the reconnect is
+      // scheduled there.
+      console.error('Live hub connection error')
     }
-    
+
     ws.onclose = () => {
-      console.log('Live hub connection closed')
-      liveConnection.value = null
-      // Reconnect after a delay, but only if the page is visible
-      if (document.visibilityState !== 'hidden') {
-        setTimeout(connectLiveHub, 5000)
-      }
+      // Only clear the handle when this socket is still the current one: a
+      // close for a socket we have already replaced must not null the new
+      // socket. The reconnect runs from a single timer, so repeated closes
+      // cannot stack retries.
+      if (liveConnection.value === ws) liveConnection.value = null
+      // Reconnect after a delay, but only if the page is visible and no one
+      // asked to stop. While the hub is down the 60 s poll still provides
+      // prices.
+      if (stopped || document.visibilityState === 'hidden') return
+      if (reconnectTimer) clearTimeout(reconnectTimer)
+      reconnectTimer = setTimeout(connectLiveHub, 5_000)
     }
   } catch (e) {
     console.error('Live hub connection failed:', e)
@@ -100,6 +124,10 @@ function connectLiveHub() {
 }
 
 function disconnectLiveHub() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer)
+    reconnectTimer = null
+  }
   if (liveConnection.value) {
     liveConnection.value.close()
     liveConnection.value = null
@@ -143,6 +171,7 @@ async function poll() {
 }
 
 function start() {
+  stopped = false
   if (timer) return
   // Connect to live hub first, then start polling as fallback
   connectLiveHub()
@@ -151,9 +180,13 @@ function start() {
 }
 
 function stop() {
-  if (!timer) return
-  clearInterval(timer)
-  timer = null
+  stopped = true
+  // Always disconnect, even when the poll timer is already gone: a socket left
+  // open is still a live connection.
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
   disconnectLiveHub()
 }
 
