@@ -122,25 +122,36 @@ function startVisibilityObserver() {
   visibilityObserver.observe(chartContainer.value)
 }
 
+// The visible legend reads "24K · ₹ / 10 g", which a screen reader would
+// pronounce "rupee slash ten G"; the live region speaks the same reading.
+const spokenSeries = computed(() =>
+  String(props.name) === '999' ? 'Silver 999' : `Gold ${props.name}`,
+)
+const spokenUnit = computed(() => {
+  if (props.unit.includes('kg')) return 'per kilogram'
+  if (props.unit.includes('10 g')) return 'per 10 grams'
+  return 'per gram'
+})
+
 function announce(index) {
   const reading = readings.value[index]
   if (!reading) {
     announcement.value = ''
     return
   }
-  announcement.value = [
-    props.name,
-    props.unit,
-    money(reading.value, decimals.value),
-    formatISTDateTime(reading.label, {
-      weekday: 'short',
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    }) + ' IST',
-  ].join(' · ')
+  const when = formatISTDateTime(reading.label, {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+    year: undefined,
+  })
+  announcement.value = `${spokenSeries.value}, ${money(
+    reading.value,
+    decimals.value,
+  )} ${spokenUnit.value}, ${when} IST.`
 }
 
 function showPoint(index) {

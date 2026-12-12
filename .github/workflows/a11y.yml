@@ -1,0 +1,30 @@
+name: Dashboard accessibility
+
+# Checks the deployed dashboard in a real browser's accessibility tree, which
+# unit tests cannot see. It runs against production, so it is not triggered by
+# a push: deploy first, then run it (or let the daily check verify production).
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  accessibility:
+    name: Accessibility tree (${{ github.event_name }})
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      LIVE_URL: https://goldbot-dashboard-dep.pages.dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # No install step: the check uses Node built-ins and the Chrome that ships
+      # with the runner image.
+      - run: node scripts/a11y_check.mjs

@@ -15,7 +15,6 @@ import { useDashboard } from './composables/useDashboard.js'
 import { useDisplayPrefs } from './composables/useDisplayPrefs.js'
 import { CHART_SERIES } from './utils/chartOption.js'
 import { formatDateTime, money, pct } from './utils/format.js'
-import { formatAge } from './utils/time.js'
 
 const {
   prices,
@@ -241,34 +240,44 @@ function openCalculator({ metal, purity: karat }) {
   calcRef.value?.openFor(metal, karat)
 }
 
-// A polite summary is announced at most every 30 s; the ticking pill is not.
+// The polite summary carries the market state and the prices, and is rewritten
+// only when one of them changes. The ageing pill updates every second, so
+// echoing its age here would interrupt a screen reader on every tick.
+const STATUS_PHRASE = {
+  live: 'Market live',
+  closed: 'Market closed',
+  delayed: 'Feed delayed',
+  unavailable: 'Feed unavailable',
+  loading: 'Connecting',
+}
 const statusSummary = ref('')
-let summaryTimer = null
+let lastSummaryKey = ''
 
 function refreshSummary() {
   if (!prices.value) return
+  const state = statusState.value
+  const key = [state, gold24k.value, silverKg.value].join('|')
+  if (key === lastSummaryKey) return
+  lastSummaryKey = key
   const goldText = money(gold24k.value, 0)
   const silverText = money(silverKg.value, 0)
-  const age = statusAge.value === null ? '' : `, updated ${formatAge(statusAge.value)}`
-  statusSummary.value = `Gold ${goldText} per 10 grams, Silver ${silverText} per kilogram${age}.`
+  statusSummary.value =
+    `${STATUS_PHRASE[state] ?? 'Market status unknown'}. ` +
+    `Gold ${goldText} per 10 grams, Silver ${silverText} per kilogram.`
 }
 
-// Announce once when the first snapshot lands, then at most every 30 s.
-watch(prices, (next, previous) => {
-  if (next && !previous) refreshSummary()
-})
+// Covers the first snapshot (even one seeded before mount) and every later
+// price or state change; unchanged values announce nothing.
+watch([prices, statusState], refreshSummary, { immediate: true })
 
 onMounted(() => {
   clock = setInterval(() => {
     now.value = Date.now()
   }, 1000)
-  refreshSummary()
-  summaryTimer = setInterval(refreshSummary, 30_000)
 })
 
 onUnmounted(() => {
   clearInterval(clock)
-  clearInterval(summaryTimer)
 })
 </script>
 

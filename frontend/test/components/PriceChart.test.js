@@ -51,9 +51,13 @@ describe('PriceChart', () => {
     expect(live.attributes('aria-atomic')).toBe('true')
 
     await chart.trigger('keydown', { key: 'ArrowRight' })
-    expect(live.text()).toContain('24K')
+    expect(live.text()).toContain('Gold 24K')
     expect(live.text()).toContain('4,180.00')
+    expect(live.text()).toContain('per 10 grams')
     expect(live.text()).toContain('IST')
+    // The legend's "₹ / 10 g" must not reach the live region.
+    expect(live.text()).not.toContain('₹ / 10 g')
+    expect(live.text()).not.toContain('2026')
 
     await chart.trigger('keydown', { key: 'End' })
     expect(live.text()).toContain('4,200.00')

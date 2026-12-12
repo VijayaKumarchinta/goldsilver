@@ -33,6 +33,15 @@ export default [
     },
   },
   {
+    // The accessibility check runs in Node, not the browser.
+    files: ['scripts/**/*.mjs'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      globals: { ...globals.node, WebSocket: 'readonly' },
+    },
+  },
+  {
     ignores: ['dist/', 'node_modules/', 'test/'],
   },
 ]

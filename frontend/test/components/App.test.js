@@ -163,6 +163,22 @@ describe('App', () => {
     wrapper.unmount()
   })
 
+  it('announces the market state with the prices in one polite summary', async () => {
+    await useFeed().refresh()
+    const wrapper = mount(App)
+    await flushPromises()
+
+    const summary = wrapper.find('p.sr-only[aria-live="polite"]')
+    expect(summary.exists()).toBe(true)
+    expect(summary.text()).toMatch(
+      /^Market (live|closed)\. Gold ₹[\d,]+ per 10 grams, Silver ₹[\d,]+ per kilogram\.$/,
+    )
+    // The age is deliberately absent: it changes every second and would turn
+    // the polite region into a repeating interruption.
+    expect(summary.text()).not.toContain('updated')
+    wrapper.unmount()
+  })
+
   it('opens the calculator from a quote card', async () => {
     await useFeed().refresh()
     const wrapper = mount(App, { attachTo: document.body })
