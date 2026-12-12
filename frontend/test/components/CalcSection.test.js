@@ -77,6 +77,21 @@ describe('CalcSection', () => {
     wrapper.unmount()
   })
 
+  it('speaks the slider value with a plural unit', async () => {
+    const wrapper = mount(CalcSection, { props })
+    expect(wrapper.find('#calc-slider').attributes('aria-valuetext')).toBe('10 grams')
+
+    const input = wrapper.find('#calc-quantity')
+    input.element.value = '1'
+    await input.trigger('input')
+    expect(wrapper.find('#calc-slider').attributes('aria-valuetext')).toBe('1 gram')
+
+    await wrapper.find('#calc-unit').setValue('g10')
+    await nextTick()
+    expect(wrapper.find('#calc-slider').attributes('aria-valuetext')).toBe('1 × 10 grams')
+    wrapper.unmount()
+  })
+
   it('opens the calculator, presets the metal and focuses the quantity field', async () => {
     const wrapper = mount(CalcSection, { props, attachTo: document.body })
     wrapper.vm.openFor('silver', '999')

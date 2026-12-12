@@ -786,6 +786,10 @@ onUnmounted(() => {
 }
 
 .footer-link {
+  /* A standalone link needs a 24 px pointer target; the text alone is 17 px. */
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
   color: var(--ink-2);
   text-underline-offset: 3px;
 }

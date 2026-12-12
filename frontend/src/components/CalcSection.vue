@@ -96,6 +96,19 @@ const gramsLabel = computed(() =>
   grams.value.toLocaleString('en-IN', { maximumFractionDigits: 4 }),
 )
 
+// The unit labels are display strings ("gram", "10 grams"), so the slider's
+// spoken value is built here: "10 gram" is not what a screen reader should say.
+const sliderValueText = computed(() => {
+  const count = quantity.value
+  const label = unit.value.label
+  if (label === '10 grams') return `${count} × 10 grams`
+  if (label === 'gram') return `${count} ${count === 1 ? 'gram' : 'grams'}`
+  if (label === 'tola') return `${count} ${count === 1 ? 'tola' : 'tolas'}`
+  if (label === 'sovereign') return `${count} ${count === 1 ? 'sovereign' : 'sovereigns'}`
+  if (label === 'troy ounce') return `${count} ${count === 1 ? 'troy ounce' : 'troy ounces'}`
+  return `${count} ${label}`
+})
+
 function applyDraft() {
   const result = validateQuantity(draft.value, unit.value)
   error.value = result.error
@@ -225,7 +238,7 @@ defineExpose({ open, openFor })
               :max="unit.max"
               :step="unit.step"
               :value="quantity"
-              :aria-valuetext="`${quantity} ${unit.label}`"
+              :aria-valuetext="sliderValueText"
               @input="onSlider"
             />
           </div>

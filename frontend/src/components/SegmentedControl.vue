@@ -87,7 +87,9 @@ const groupLabel = computed(() => props.label || props.name)
   display: inline-flex;
   gap: 3px;
   padding: 3px;
-  border: 1px solid var(--line);
+  /* The group outline is the only boundary around the options, so it needs
+     3:1 against the page rather than the decorative hairline. */
+  border: 1px solid var(--line-strong);
   border-radius: 8px;
   background: var(--bg);
 }
