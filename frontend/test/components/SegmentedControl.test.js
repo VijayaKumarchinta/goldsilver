@@ -66,6 +66,19 @@ describe('SegmentedControl', () => {
     expect(wrapper.emitted('update:modelValue')[0]).toEqual(['g10'])
   })
 
+  it('moves focus to the newly selected option on arrow keys', async () => {
+    const wrapper = mount(SegmentedControl, {
+      props: { modelValue: 'g', options },
+      attachTo: document.body,
+    })
+    const buttons = wrapper.findAll('button')
+    buttons[0].element.focus()
+    await buttons[0].trigger('keydown', { key: 'ArrowRight' })
+    await nextTick()
+    expect(document.activeElement).toBe(buttons[1].element)
+    wrapper.unmount()
+  })
+
   it('navigates with ArrowLeft', async () => {
     const wrapper = mount(SegmentedControl, {
       props: { modelValue: 'g10', options },

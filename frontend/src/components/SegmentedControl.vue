@@ -19,6 +19,10 @@ const emit = defineEmits(['update:modelValue'])
 
 const selected = computed(() => props.modelValue)
 
+// Arrow keys change the value, so the focus ring has to follow the selection;
+// leaving focus on the old option reads as if nothing happened.
+const optionEls = []
+
 function select(option) {
   if (option.value !== selected.value) {
     emit('update:modelValue', option.value)
@@ -32,6 +36,7 @@ function keydown(e, option) {
     const step = e.key === 'ArrowRight' ? 1 : -1
     const next = (i + step + props.options.length) % props.options.length
     select(props.options[next])
+    optionEls[next]?.focus()
     return
   }
   if (e.key === ' ' || e.key === 'Enter') {
@@ -51,8 +56,9 @@ const groupLabel = computed(() => props.label || props.name)
     :aria-label="groupLabel"
   >
     <button
-      v-for="option in options"
+      v-for="(option, index) in options"
       :key="option.value"
+      :ref="(el) => (optionEls[index] = el)"
       type="button"
       class="segmented-option"
       :class="{ 'segmented-option-selected': option.value === selected }"

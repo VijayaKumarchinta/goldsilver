@@ -51,6 +51,9 @@ describe('HeaderBar', () => {
     expect(toggle.attributes('role')).toBe('switch')
     expect(toggle.attributes('aria-label')).toBe('Dark theme')
     expect(toggle.attributes('aria-checked')).toBe('false')
+    // The visible label must contain the accessible name (WCAG 2.5.3).
+    expect(toggle.text()).toBe('Dark theme')
+    expect(toggle.attributes('aria-label')).toBe(toggle.text())
     wrapper.unmount()
   })
 

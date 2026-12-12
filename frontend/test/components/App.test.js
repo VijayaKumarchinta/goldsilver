@@ -81,6 +81,8 @@ describe('App', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
     document.documentElement.setAttribute('data-theme', 'light')
+    // A hash left by one test would open the calculator in the next mount.
+    window.history.replaceState(null, '', '/')
     mockFetch(defaultResponses())
   })
 
@@ -176,6 +178,42 @@ describe('App', () => {
     // The age is deliberately absent: it changes every second and would turn
     // the polite region into a repeating interruption.
     expect(summary.text()).not.toContain('updated')
+    wrapper.unmount()
+  })
+
+  it('opens the calculator from a "how this is calculated" link', async () => {
+    await useFeed().refresh()
+    const wrapper = mount(App, { attachTo: document.body })
+    await flushPromises()
+    const details = wrapper.find('#calculation')
+    expect(details.attributes('open')).toBeUndefined()
+
+    await wrapper.find('.quote-footnote a').trigger('click')
+    await flushPromises()
+
+    expect(details.attributes('open')).toBeDefined()
+    expect(window.location.hash).toBe('#calculation')
+    wrapper.unmount()
+  })
+
+  it('announces a chart failure after a range change', async () => {
+    mockFetch({
+      ...defaultResponses(),
+      [url('/prices/chart/7D')]: new Response(null, { status: 500, statusText: 'Server Error' }),
+    })
+    const wrapper = mount(App)
+    await flushPromises()
+
+    const live = wrapper.find('.chart-panel [role="status"]')
+    expect(live.exists()).toBe(true)
+    expect(live.text()).toBe('')
+
+    // 7D is the third range button: Live, 1D, 7D, 30D.
+    await wrapper.find('[aria-label="Chart range"]').findAll('button')[2].trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    expect(live.text()).toContain('could not load')
     wrapper.unmount()
   })
 

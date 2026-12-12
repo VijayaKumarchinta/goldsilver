@@ -53,7 +53,8 @@ const cells = computed(() => [
 }
 
 .market-label {
-  color: var(--mute);
+  /* 10 px uppercase needs the stronger ink to clear 4.5:1 in the light theme. */
+  color: var(--ink-2);
   font-size: 10px;
   font-weight: 650;
   letter-spacing: 0.08em;

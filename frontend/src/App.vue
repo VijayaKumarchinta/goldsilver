@@ -206,8 +206,54 @@ const chartEmptyText = computed(() =>
   liveMode.value ? 'Waiting for the next live reading.' : 'No saved prices for this range yet.',
 )
 
+// The chart panel keeps one persistent polite region. Rendering a live region
+// together with its first message is unreliable, and a range change that
+// fails or finds no readings must not pass silently.
+const chartStatus = ref('')
+const chartStateMessage = computed(() => {
+  // Loading first: a retry has to announce itself even while the previous
+  // error is still on screen, otherwise repeating a failure stays silent.
+  if (chartLoading.value) return 'Loading saved prices.'
+  if (chartError.value) return 'Price history could not load. Prices above are unaffected.'
+  if (chartLabels.value.length > 1) return ''
+  return liveMode.value ? 'Waiting for the next live reading.' : 'No saved prices for this range yet.'
+})
+// The first load already speaks the prices and the market state, so the chart
+// only announces once the user has driven it (range change or retry).
+let chartTouched = false
+watch(chartStateMessage, (message) => {
+  if (!chartTouched) return
+  chartStatus.value = message
+})
+
+function retryChartNow() {
+  chartTouched = true
+  retryChart()
+}
+
+// Every "how this is calculated" link should open the disclosure, not scroll
+// to a summary that is still collapsed.
+function openCalculation() {
+  calcRef.value?.open()
+}
+
+function onAppClick(event) {
+  const target = event.target
+  if (!(target instanceof Element) || !target.closest('a[href="#calculation"]')) return
+  event.preventDefault()
+  if (window.location.hash !== '#calculation') {
+    window.history.pushState(null, '', '#calculation')
+  }
+  openCalculation()
+}
+
+function syncCalculationHash() {
+  if (window.location.hash === '#calculation') openCalculation()
+}
+
 function onRangeChange(range) {
   if (range === selectedRange.value) return
+  chartTouched = true
   selectedRange.value = range
   if (range !== 'Live') refreshChart(range)
 }
@@ -265,15 +311,19 @@ onMounted(() => {
   clock = setInterval(() => {
     now.value = Date.now()
   }, 1000)
+  // A direct visit to /#calculation should land on the open panel.
+  syncCalculationHash()
+  window.addEventListener('hashchange', syncCalculationHash)
 })
 
 onUnmounted(() => {
   clearInterval(clock)
+  window.removeEventListener('hashchange', syncCalculationHash)
 })
 </script>
 
 <template>
-  <div class="app">
+  <div class="app" @click="onAppClick">
     <a class="skip-link" href="#main">Skip to prices</a>
 
     <HeaderBar
@@ -411,7 +461,7 @@ onUnmounted(() => {
           <div v-if="!liveMode && chartError" class="chart-empty">
             <strong>Price history couldn't load</strong>
             <span>Prices above are unaffected.</span>
-            <button type="button" @click="retryChart">Retry</button>
+            <button type="button" @click="retryChartNow">Retry</button>
           </div>
 
           <div v-else-if="chartLabels.length > 1" class="chart-graphic">
@@ -431,6 +481,8 @@ onUnmounted(() => {
             <span v-else>Readings appear here once they are recorded.</span>
           </div>
         </div>
+
+        <p class="sr-only" role="status" aria-atomic="true">{{ chartStatus }}</p>
 
         <details v-if="tableRows.length" class="chart-data">
           <summary>View these readings as a table</summary>

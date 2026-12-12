@@ -137,9 +137,9 @@ function isPresetActive(preset) {
 
 // Used by the quote cards: open the disclosure, preset the metal/purity, move
 // focus to the quantity field and bring the calculator into view (§7.10).
-function openFor(nextMetal, nextPurity) {
-  metal.value = nextMetal
-  purity.value = nextPurity
+// Opens the disclosure and moves focus into it, so a link that promises an
+// explanation actually lands on the explanation.
+function reveal() {
   if (detailsEl.value) detailsEl.value.open = true
   nextTick(() => {
     inputEl.value?.focus({ preventScroll: true })
@@ -148,7 +148,17 @@ function openFor(nextMetal, nextPurity) {
   })
 }
 
-defineExpose({ openFor })
+function openFor(nextMetal, nextPurity) {
+  metal.value = nextMetal
+  purity.value = nextPurity
+  reveal()
+}
+
+function open() {
+  reveal()
+}
+
+defineExpose({ open, openFor })
 </script>
 
 <template>

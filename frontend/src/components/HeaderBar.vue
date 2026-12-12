@@ -76,7 +76,9 @@ const isDark = computed(() => theme.value === 'dark')
           >
             <path d="M20.5 15.6A8.8 8.8 0 0 1 8.4 3.5 8.8 8.8 0 1 0 20.5 15.6Z" />
           </svg>
-          <span>{{ isDark ? 'Light' : 'Dark' }}</span>
+          <!-- The setting's name, not the action: it stays identical to the
+               accessible name and to what the screen reader announces. -->
+          <span>Dark theme</span>
         </button>
       </div>
     </div>
