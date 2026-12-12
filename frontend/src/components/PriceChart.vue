@@ -3,6 +3,8 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { useTheme } from '../composables/useTheme.js'
 import { buildChartOption } from '../utils/chartOption.js'
+import { money } from '../utils/format.js'
+import { formatISTDateTime } from '../utils/time.js'
 
 const props = defineProps({
   labels: { type: Array, default: () => [] },
@@ -20,13 +22,22 @@ let visibilityObserver = null
 let resizeObserver = null
 let resizeTimer = null
 let crosshairIndex = -1
+// The chart is a canvas: the arrow-key inspection is invisible to assistive
+// tech unless the focused reading is mirrored into a live region.
+const announcement = ref('')
 
 const { theme } = useTheme()
 const isDark = computed(() => theme.value === 'dark')
 
-const pointCount = computed(
-  () => props.values.filter((value) => Number.isFinite(Number(value)) && Number(value) > 0).length,
+// The chart drops non-positive values before plotting, so the keyboard index
+// must come from the same filtered list or arrows point at the wrong reading.
+const readings = computed(() =>
+  props.labels
+    .map((label, index) => ({ label, value: Number(props.values[index]) }))
+    .filter((reading) => Number.isFinite(reading.value) && reading.value > 0),
 )
+const pointCount = computed(() => readings.value.length)
+const decimals = computed(() => (props.unit.includes('kg') ? 0 : 2))
 
 function currentOption() {
   return buildChartOption({
@@ -111,20 +122,42 @@ function startVisibilityObserver() {
   visibilityObserver.observe(chartContainer.value)
 }
 
+function announce(index) {
+  const reading = readings.value[index]
+  if (!reading) {
+    announcement.value = ''
+    return
+  }
+  announcement.value = [
+    props.name,
+    props.unit,
+    money(reading.value, decimals.value),
+    formatISTDateTime(reading.label, {
+      weekday: 'short',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }) + ' IST',
+  ].join(' · ')
+}
+
 function showPoint(index) {
-  if (!chartInstance || pointCount.value === 0) return
+  if (pointCount.value === 0) return
   const clamped = Math.min(pointCount.value - 1, Math.max(0, index))
   crosshairIndex = clamped
-  chartInstance.dispatchAction({ type: 'showTip', seriesIndex: 0, dataIndex: clamped })
+  announce(clamped)
+  chartInstance?.dispatchAction({ type: 'showTip', seriesIndex: 0, dataIndex: clamped })
 }
 
 function hidePoint() {
   crosshairIndex = -1
+  announcement.value = ''
   chartInstance?.dispatchAction({ type: 'hideTip' })
 }
 
 function onKeydown(event) {
-  if (!chartInstance) return
   const step = event.shiftKey ? 10 : 1
   const last = pointCount.value - 1
   if (event.key === 'ArrowRight') {
@@ -165,7 +198,12 @@ onUnmounted(() => {
 
 watch(
   () => [props.labels, props.values, props.name, isDark.value],
-  () => updateChart(),
+  () => {
+    // A new series or range invalidates the inspected index.
+    crosshairIndex = -1
+    announcement.value = ''
+    updateChart()
+  },
   { deep: true },
 )
 </script>
@@ -200,6 +238,11 @@ watch(
       @keydown="onKeydown"
       @blur="hidePoint"
     ></div>
+    <!-- Salted with the visible series so the reading is announced as
+         "24K · ₹ / 10 g · ₹4,180.00 · Sat, ... IST" instead of a bare number. -->
+    <p v-if="labels.length" class="sr-only" aria-live="polite" aria-atomic="true">
+      {{ announcement }}
+    </p>
   </div>
 </template>
 

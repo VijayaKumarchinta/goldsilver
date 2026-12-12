@@ -30,11 +30,10 @@ const icon = computed(() => {
 </script>
 
 <template>
-  <span
-    class="status-pill"
-    :class="state"
-    :aria-label="state === 'unavailable' ? null : text"
-  >
+  <!-- The visible text is the accessible name; aria-label would be ignored on
+       a span with no role. Status changes are announced by the page's live
+       region, so this stays silent for every age tick. -->
+  <span class="status-pill" :class="state">
     <span v-if="icon" class="status-glyph" aria-hidden="true">{{ icon }}</span>
     <span v-else class="status-dot" aria-hidden="true"></span>
     <span class="status-text" aria-live="off">{{ text }}</span>

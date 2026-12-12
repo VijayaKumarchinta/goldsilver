@@ -41,6 +41,30 @@ describe('PriceChart', () => {
     wrapper.unmount()
   })
 
+  it('announces the inspected reading for screen readers', async () => {
+    const wrapper = mount(PriceChart, { props: baseProps })
+    const chart = wrapper.find('.chart-wrap')
+    const live = wrapper.find('[aria-live="polite"]')
+
+    expect(live.exists()).toBe(true)
+    expect(live.classes()).toContain('sr-only')
+    expect(live.attributes('aria-atomic')).toBe('true')
+
+    await chart.trigger('keydown', { key: 'ArrowRight' })
+    expect(live.text()).toContain('24K')
+    expect(live.text()).toContain('4,180.00')
+    expect(live.text()).toContain('IST')
+
+    await chart.trigger('keydown', { key: 'End' })
+    expect(live.text()).toContain('4,200.00')
+
+    // Moving focus away clears the reading so it is not announced as current.
+    await chart.trigger('blur')
+    expect(live.text()).toBe('')
+
+    wrapper.unmount()
+  })
+
   it('updates when props change', async () => {
     const wrapper = mount(PriceChart, { props: { labels: [], values: [] } })
     expect(wrapper.find('.chart-placeholder').exists()).toBe(true)
