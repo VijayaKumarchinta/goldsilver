@@ -161,6 +161,42 @@ describe('useFeed live hub', () => {
     expect(FakeWebSocket.instances).toHaveLength(1)
   })
 
+  it('keeps a live socket authoritative when the fallback poll fails', async () => {
+    const socket = FakeWebSocket.instances[0]
+    socket.open()
+    socket.receive(LIVE_PRICES)
+
+    globalThis.fetch = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')))
+    await feed.refresh()
+
+    // The poll is only a fallback: its failure must not blank out live data.
+    expect(feed.error.value).toBeNull()
+    expect(feed.prices.value.metals.XAU.inr_10g).toBe(10000)
+  })
+
+  it('reports a failed poll when no live socket is open', async () => {
+    globalThis.fetch = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')))
+    await feed.refresh()
+    expect(feed.error.value).toMatch(/Could not reach the price service/)
+  })
+
+  it('surfaces offline at once and reconnects when the browser comes back', async () => {
+    const socket = FakeWebSocket.instances[0]
+    socket.open()
+    socket.receive(LIVE_PRICES)
+
+    window.dispatchEvent(new Event('offline'))
+    expect(feed.error.value).toMatch(/offline/i)
+
+    window.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(feed.error.value).toBeNull()
+    // The retry timer would take five seconds; the online event is immediate.
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    expect(feed.prices.value.metals.XAU.inr_10g).toBe(10000)
+  })
+
   it('still polls when the live hub never connects', async () => {
     FakeWebSocket.instances[0].fail()
     await vi.advanceTimersByTimeAsync(61_000)

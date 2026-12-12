@@ -10,16 +10,13 @@ class MockWebSocket {
   readyState = WebSocket.OPEN;
 
   send(data: unknown): void {
-    if (typeof data === "string") {
-      this.sentMessages.push(data);
-    } else if (data instanceof ArrayBuffer) {
-      this.sentMessages.push(new TextDecoder().decode(new Uint8Array(data)));
-    } else if (ArrayBuffer.isView(data)) {
-      // The hub sends Uint8Array from TextEncoder.encode().
-      this.sentMessages.push(new TextDecoder().decode(data as Uint8Array));
-    } else {
-      this.sentMessages.push(String(data));
+    // Browsers deliver a binary frame to the client as a Blob, which
+    // JSON.parse cannot read, so the hub must send text. Failing here keeps
+    // every test in this file honest about the wire format.
+    if (typeof data !== "string") {
+      throw new Error(`expected a text frame, got ${Object.prototype.toString.call(data)}`);
     }
+    this.sentMessages.push(data);
   }
 
   close(): void {
@@ -125,6 +122,8 @@ describe("LiveHub direct API fetch for live streaming", () => {
     sendTo(hub, ws, liveSnapshotFromSnapshot(createTestSnapshot()));
 
     expect(ws.sentMessages).toHaveLength(1);
+    // Text, not a Uint8Array: the browser client parses event.data directly.
+    expect(typeof ws.sentMessages[0]).toBe("string");
     const parsed = JSON.parse(ws.sentMessages[0]);
     expect(parsed).toHaveProperty("captured_at");
     expect(parsed).toHaveProperty("metals");

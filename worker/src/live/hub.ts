@@ -136,7 +136,10 @@ export class LiveHub {
       console.warn("live_hub_socket_not_open", ws.readyState);
       return;
     }
-    const data = new TextEncoder().encode(JSON.stringify(snapshot));
+    // Send a text frame: browsers hand binary frames to the client as a Blob,
+    // and JSON.parse cannot read a Blob, so the dashboard would drop every
+    // update. JSON is text, so keep it on the wire as text.
+    const data = JSON.stringify(snapshot);
     try {
       ws.send(data);
     } catch (error) {

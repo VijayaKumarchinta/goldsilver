@@ -164,6 +164,9 @@ async function poll() {
     // An aborted poll was replaced by a newer one; it says nothing about the
     // connection, so leave the state to that poll.
     if (e?.name === 'AbortError') return
+    // The poll is only a fallback. A socket that is open and delivering is the
+    // authoritative feed, so a failed fallback must not blank the page out.
+    if (liveConnection.value?.readyState === 1) return
     error.value = friendlyError(e?.message ?? 'Price feed unavailable')
   } finally {
     if (inFlight === controller) inFlight = null
@@ -201,10 +204,39 @@ function onVisibilityChange() {
   }
 }
 
+// The browser knows the connection is gone before the next poll does, so the
+// banner and the status pill react on the offline event instead of waiting up
+// to a minute for a failed request.
+function onOffline() {
+  error.value = 'You are offline. Prices will resume when the connection returns.'
+}
+
+function onOnline() {
+  if (stopped || typeof document === 'undefined' || document.visibilityState === 'hidden') return
+  // The connection is back: drop the offline message now and re-establish the
+  // live hub instead of waiting up to five seconds for the retry timer.
+  error.value = null
+  disconnectLiveHub()
+  connectLiveHub()
+  poll()
+}
+
+// Test modules are re-created between cases, so keep exactly one pair of
+// recovery handlers on window rather than one pair per module instance.
+const RECOVERY_HANDLERS = Symbol.for('bullion.feed.recovery')
+
 function listenOnce() {
   if (listening || typeof document === 'undefined') return
   listening = true
   document.addEventListener('visibilitychange', onVisibilityChange)
+  const previous = window[RECOVERY_HANDLERS]
+  if (previous) {
+    window.removeEventListener('offline', previous.offline)
+    window.removeEventListener('online', previous.online)
+  }
+  window.addEventListener('offline', onOffline)
+  window.addEventListener('online', onOnline)
+  window[RECOVERY_HANDLERS] = { offline: onOffline, online: onOnline }
 }
 
 export function useFeed() {
