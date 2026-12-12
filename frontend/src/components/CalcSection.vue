@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 
 import SegmentedControl from './SegmentedControl.vue'
 import { KARAT_FACTORS } from '../utils/quoteConvert.js'
@@ -36,6 +36,7 @@ const purityOptions = [
 ]
 
 function onPurityChange(value) {
+  calcTouched = true
   const [nextMetal, nextPurity] = value.split('-')
   metal.value = nextMetal
   purity.value = nextPurity
@@ -109,6 +110,33 @@ const sliderValueText = computed(() => {
   return `${count} ${label}`
 })
 
+// The visible total follows every slider step, so a live region on it would
+// speak each step of a drag. Announce once the value has settled instead; the
+// slider itself already reports its own value while it moves.
+const totalAnnouncement = ref('')
+let announceTimer = null
+// Only a change the user made in an open panel is worth speaking; a live price
+// arriving while the panel sits closed must not announce a hidden total.
+let calcTouched = false
+watch(
+  () => [hasResult.value, landedValue.value],
+  () => {
+    if (announceTimer) clearTimeout(announceTimer)
+    announceTimer = setTimeout(() => {
+      announceTimer = null
+      if (!calcTouched || !detailsEl.value?.open) return
+      calcTouched = false
+      totalAnnouncement.value = hasResult.value
+        ? `${sliderValueText.value}, estimated landed ${money(landedValue.value, 0)}.`
+        : ''
+    }, 600)
+  },
+)
+
+onUnmounted(() => {
+  if (announceTimer) clearTimeout(announceTimer)
+})
+
 function applyDraft() {
   const result = validateQuantity(draft.value, unit.value)
   error.value = result.error
@@ -118,11 +146,13 @@ function applyDraft() {
 }
 
 function onInput(event) {
+  calcTouched = true
   draft.value = event.target.value
   applyDraft()
 }
 
 function onSlider(event) {
+  calcTouched = true
   const value = Number(event.target.value)
   quantity.value = value
   draft.value = String(value)
@@ -130,6 +160,7 @@ function onSlider(event) {
 }
 
 function onUnitChange(value) {
+  calcTouched = true
   unitValue.value = value
   const nextUnit = unitByValue(value)
   if (quantity.value > nextUnit.max) quantity.value = nextUnit.max
@@ -138,6 +169,7 @@ function onUnitChange(value) {
 }
 
 function applyPreset(preset) {
+  calcTouched = true
   unitValue.value = preset.unit
   quantity.value = preset.quantity
   draft.value = String(preset.quantity)
@@ -291,10 +323,12 @@ defineExpose({ open, openFor })
           <li class="calc-step calc-step-total">
             <span class="calc-step-label">Estimated landed</span>
             <span class="calc-step-detail">{{ unit.label }} at {{ purityLabel }}</span>
-            <span class="calc-step-value calc-total data" aria-live="polite">{{ hasResult ? money(landedValue, 0) : '–' }}</span>
+            <span class="calc-step-value calc-total data">{{ hasResult ? money(landedValue, 0) : '–' }}</span>
           </li>
         </ol>
       </div>
+
+      <p class="sr-only" role="status" aria-atomic="true">{{ totalAnnouncement }}</p>
 
       <p class="calc-assumptions">
         <strong>Assumptions.</strong> International spot is quoted per troy ounce and converted at the

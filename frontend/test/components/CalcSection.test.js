@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
@@ -90,6 +90,37 @@ describe('CalcSection', () => {
     await nextTick()
     expect(wrapper.find('#calc-slider').attributes('aria-valuetext')).toBe('1 × 10 grams')
     wrapper.unmount()
+  })
+
+  it('announces the total once after the slider settles, and only while open', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mount(CalcSection, { props })
+      const region = wrapper.find('[role="status"]')
+      expect(region.text()).toBe('')
+      // The visible total must not be a live region of its own.
+      expect(wrapper.find('.calc-total').attributes('aria-live')).toBeUndefined()
+
+      const slider = wrapper.find('#calc-slider')
+      // Closed panel: a change must not announce a total nobody can see.
+      await slider.setValue(20)
+      vi.advanceTimersByTime(700)
+      await nextTick()
+      expect(region.text()).toBe('')
+
+      wrapper.find('details').element.open = true
+      await slider.setValue(30)
+      await slider.setValue(40)
+      expect(region.text()).toBe('')
+
+      vi.advanceTimersByTime(700)
+      await nextTick()
+      expect(region.text()).toContain('40 grams')
+      expect(region.text()).toContain('estimated landed')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('opens the calculator, presets the metal and focuses the quantity field', async () => {
