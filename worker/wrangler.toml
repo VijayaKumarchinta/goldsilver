@@ -15,7 +15,7 @@ tag = "v1"
 #   * every minute  - price tick, slot fan-out and delivery sweep
 #   * daily         - retention and pruning
 [triggers]
-crons = ["* * * * *", "0 0 * * *"]
+crons = ["*/5 * * * *", "0 0 * * *"]
 
 # D1 database binding. Production: create with `npx wrangler d1 create goldbot`,
 # then set `database_id` below and `npx wrangler d1 migrations apply`.
@@ -24,7 +24,7 @@ binding = "DB"
 database_name = "goldbot"
 # Verify: `npx wrangler d1 create goldbot` returns the database_id below
 # before deploying to production.
-database_id = "0d1440da-f58c-45ac-8163-e4e40c0c9c82"
+database_id = "4b7843a9-5510-4bbd-b3d2-72a508e2140f"
 migrations_dir = "migrations"
 
 # WebSocket live hub.

@@ -11,7 +11,7 @@
 
 import type { Snapshot, SnapshotMetal } from "../market/snapshot.js";
 import { normalizeMetals, type MetalName } from "../metals.js";
-import { formatIstClock, formatIstShortDate, formatIstWeekday } from "../time.js";
+import { formatIstClock, formatIstShortDate } from "../time.js";
 import type { TodayStats } from "../market/bars.js";
 
 const SYMBOL = { gold: "XAU", silver: "XAG" } as const;
@@ -19,10 +19,10 @@ const EMOJI = { gold: "🥇", silver: "🥈" } as const;
 const LABEL = { gold: "Gold", silver: "Silver" } as const;
 
 /** Column widths for aligned output. */
-// emoji(1) + space(1) + label + padding = column before price.
-// "🥇 Gold"  = 7 chars, "🥈 Silver" = 9 chars.
-const METAL_COLW = 10; // padded width so ₹ always aligns at position 11
-const LANDED_INDENT = 14; // spaces before "Landed" on the detail line
+const SPOT_COLW = 12; // widest common ₹ price, e.g. "₹1,10,140.92"
+// Spot .padStart(SPOT_COLW) aligns the ₹ across metals.
+// Landed uses one space, then "Landed", then the padded landed price that aligns
+// the landed ₹ under the spot ₹ on the same metal, across both metals.
 
 function inr(value: number): string {
   return value.toLocaleString("en-IN", {
@@ -34,6 +34,11 @@ function inr(value: number): string {
 /** High/low figures are whole rupees in the short format. */
 function wholeInr(value: number): string {
   return Math.round(value).toLocaleString("en-IN");
+}
+
+function paddedInr(value: number): string {
+  const text = inr(value);
+  return text.padStart(SPOT_COLW, " ");
 }
 
 function change(current: number, base: number | null | undefined, suffix: string): string {
@@ -105,15 +110,17 @@ function spottedLine(
   base: number | null | undefined,
   suffix: string,
 ): string {
-  return ` spotted ₹${inr(entry.inr_per_10g)} /10g${change(entry.inr_per_10g, base, suffix)}`;
+  // Pad the price so both metals align on the ₹ column.
+  return ` spotted ${paddedInr(entry.inr_per_10g)} /10g${change(entry.inr_per_10g, base, suffix)}`;
 }
 
 /** Landed price line for one metal, without per-metal tax (tax shown once below). */
 function landedLineNoTax(
   entry: SnapshotMetal,
 ): string {
-  const prefix = " ".repeat(LANDED_INDENT);
-  return `${prefix}Landed ₹${inr(entry.tax_inr_per_10g)} /10g`;
+  // The landed ₹ sits under the spot ₹ for the same metal.
+  const prefix = " ";
+  return `${prefix}Landed ${paddedInr(entry.tax_inr_per_10g)} /10g`;
 }
 
 /**
@@ -191,7 +198,6 @@ function nextUpdateLine(options: FormatOptions, snapshot: Snapshot): string[] {
   return lines;
 }
 
-/** Short IST weekday label for the closed-market next-update line, e.g. "Mon". */
 function formatIstWeekdayLabel(at: Date): string {
   return new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", weekday: "short" }).format(at);
 }
@@ -289,11 +295,12 @@ export function formatEveningMessage(
     lines.push(spottedLine(entry, day?.open_inr_per_gram ? day.open_inr_per_gram * 10 : null, ""));
     lines.push(landedLineNoTax(entry));
     if (day) {
-      lines.push(
-        `${" ".repeat(LANDED_INDENT)}High ${wholeInr(day.high_inr_per_gram * 10)} · Low ${wholeInr(day.low_inr_per_gram * 10)}`,
+        lines.push(
+        ` High ${wholeInr(day.high_inr_per_gram * 10)} · Low ${wholeInr(day.low_inr_per_gram * 10)}`,
       );
     }
   }
+
   const goldRates = tbPerMetal["gold"] ?? { duty: 15, gst: 3 };
   const silverRates = tbPerMetal["silver"] ?? { duty: 15, gst: 3 };
   const firstMetal = metals[0];
@@ -304,6 +311,7 @@ export function formatEveningMessage(
   lines.push(...nextUpdateLine(options, snapshot));
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
+
 
 /**
  * Move or price-target alert. The reason is already human readable; only the

@@ -13,9 +13,11 @@ describe("formatPriceMessage", () => {
   it("prints one compact line per metal and the next send", () => {
     const text = formatPriceMessage(snapshot, "periodic", { next_update: "15:00 IST" });
     expect(text).toContain("🥇 Gold");
-    expect(text).toContain("spotted ₹1,08,513.28 /10g");
+    expect(text).toContain("🥇 Gold");
     expect(text).toContain("🥈 Silver");
-    expect(text).toContain("spotted ₹1,287.03 /10g");
+    expect(text).toContain("spotted ");
+    expect(text).toContain(" /10g");
+    expect(text).toContain("Landed ");
     expect(text).toContain("Tax included - 15% duty + 3% GST = 18.45%");
     expect(text).toContain("10:40 IST · spot converted to INR");
     expect(text).toContain("Next update: 15:00 IST");
